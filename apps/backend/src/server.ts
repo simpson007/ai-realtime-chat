@@ -21,9 +21,12 @@ const db = new Database(dbPath);
 db.exec(`
   CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
+    conversationId TEXT,
+    conversationScope TEXT,
     senderId TEXT,
     senderType TEXT,
     senderName TEXT,
+    senderAvatar TEXT,
     content TEXT,
     timestamp INTEGER,
     isStreaming INTEGER
@@ -31,11 +34,44 @@ db.exec(`
 `);
 
 const messageColumns = db.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>;
+if (!messageColumns.some((column) => column.name === 'conversationId')) {
+  db.exec("ALTER TABLE messages ADD COLUMN conversationId TEXT DEFAULT 'public-lobby'");
+}
+if (!messageColumns.some((column) => column.name === 'conversationScope')) {
+  db.exec("ALTER TABLE messages ADD COLUMN conversationScope TEXT DEFAULT 'public'");
+}
 if (!messageColumns.some((column) => column.name === 'senderId')) {
   db.exec('ALTER TABLE messages ADD COLUMN senderId TEXT');
 }
 if (!messageColumns.some((column) => column.name === 'attachment')) {
   db.exec('ALTER TABLE messages ADD COLUMN attachment TEXT');
+}
+if (!messageColumns.some((column) => column.name === 'senderAvatar')) {
+  db.exec('ALTER TABLE messages ADD COLUMN senderAvatar TEXT');
+}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY,
+    ownerId TEXT,
+    title TEXT,
+    scope TEXT,
+    description TEXT,
+    isDefault INTEGER DEFAULT 0,
+    createdAt INTEGER,
+    updatedAt INTEGER
+  )
+`);
+
+const conversationColumns = db.prepare("PRAGMA table_info(conversations)").all() as Array<{ name: string }>;
+if (!conversationColumns.some((column) => column.name === 'ownerId')) {
+  db.exec('ALTER TABLE conversations ADD COLUMN ownerId TEXT');
+}
+if (!conversationColumns.some((column) => column.name === 'description')) {
+  db.exec('ALTER TABLE conversations ADD COLUMN description TEXT');
+}
+if (!conversationColumns.some((column) => column.name === 'isDefault')) {
+  db.exec('ALTER TABLE conversations ADD COLUMN isDefault INTEGER DEFAULT 0');
 }
 
 db.exec(`
@@ -85,15 +121,47 @@ db.exec(`
 `);
 
 const insertMsg = db.prepare(`
-  INSERT INTO messages (id, senderId, senderType, senderName, content, timestamp, isStreaming, attachment)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO messages (id, conversationId, conversationScope, senderId, senderType, senderName, senderAvatar, content, timestamp, isStreaming, attachment)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
-const updateSenderNameById = db.prepare(`
+const updateSenderProfileById = db.prepare(`
   UPDATE messages
-  SET senderName = ?
+  SET senderName = ?, senderAvatar = ?
   WHERE senderId = ? AND senderType = 'user'
 `);
-const getRecentMsgs = db.prepare('SELECT * FROM messages ORDER BY timestamp DESC LIMIT 50');
+const getAllMsgsAsc = db.prepare('SELECT * FROM messages ORDER BY timestamp ASC');
+const getMessagesByConversationStmt = db.prepare('SELECT * FROM messages WHERE conversationId = ? ORDER BY timestamp ASC');
+const insertConversationStmt = db.prepare(`
+  INSERT INTO conversations (id, ownerId, title, scope, description, isDefault, createdAt, updatedAt)
+  VALUES (@id, @ownerId, @title, @scope, @description, @isDefault, @createdAt, @updatedAt)
+`);
+const updateConversationStmt = db.prepare(`
+  UPDATE conversations
+  SET title = @title, description = @description, updatedAt = @updatedAt
+  WHERE id = @id
+`);
+const getConversationByIdStmt = db.prepare('SELECT * FROM conversations WHERE id = ?');
+const getPublicConversationStmt = db.prepare("SELECT * FROM conversations WHERE id = 'public-lobby' LIMIT 1");
+const getPrivateConversationsByOwnerStmt = db.prepare(`
+  SELECT * FROM conversations
+  WHERE scope = 'private' AND ownerId = ?
+  ORDER BY updatedAt DESC
+`);
+const deleteMessagesByOwnerPrivateStmt = db.prepare(`
+  DELETE FROM messages
+  WHERE conversationId IN (
+    SELECT id FROM conversations WHERE scope = 'private' AND ownerId = ?
+  )
+`);
+const deleteMessagesByConversationStmt = db.prepare('DELETE FROM messages WHERE conversationId = ?');
+const deletePrivateConversationsByOwnerStmt = db.prepare(`
+  DELETE FROM conversations
+  WHERE scope = 'private' AND ownerId = ?
+`);
+const deleteConversationByIdStmt = db.prepare(`
+  DELETE FROM conversations
+  WHERE id = ? AND scope = 'private' AND ownerId = ?
+`);
 const getConfig = db.prepare('SELECT * FROM ai_config WHERE id = 1');
 const getServiceCount = db.prepare('SELECT COUNT(*) as count FROM ai_services');
 const getServicesStmt = db.prepare('SELECT * FROM ai_services ORDER BY createdAt ASC');
@@ -282,6 +350,32 @@ function ensureLegacyDefaultService() {
 
 ensureLegacyDefaultService();
 
+function ensureBaseConversations() {
+  const publicLobby = getPublicConversationStmt.get() as any;
+  if (!publicLobby) {
+    const now = Date.now();
+    insertConversationStmt.run({
+      id: 'public-lobby',
+      ownerId: null,
+      title: '世界大厅',
+      scope: 'public',
+      description: '随时加入正在发生的热烈讨论。',
+      isDefault: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  db.exec(`
+    UPDATE messages
+    SET conversationId = COALESCE(NULLIF(conversationId, ''), 'public-lobby'),
+        conversationScope = COALESCE(NULLIF(conversationScope, ''), 'public')
+    WHERE conversationId IS NULL OR conversationId = '' OR conversationScope IS NULL OR conversationScope = ''
+  `);
+}
+
+ensureBaseConversations();
+
 function getAdminPayload() {
   const cfg = loadConfig();
   return {
@@ -411,6 +505,79 @@ app.use(express.json({ limit: JSON_LIMIT }));
 app.get('/healthz', (_req, res) => {
   res.json({ ok: true });
 });
+
+app.get('/api/conversations', (req, res) => {
+  const ownerId = String(req.query.ownerId || '').trim();
+  res.json(getConversationOverview(ownerId));
+});
+
+app.get('/api/conversations/:id', (req, res) => {
+  const ownerId = String(req.query.ownerId || '').trim();
+  const conversationId = String(req.params.id || '').trim();
+  const detail = getConversationDetail(conversationId, ownerId);
+
+  if (!detail) {
+    res.status(404).json({ ok: false, error: '会话不存在' });
+    return;
+  }
+
+  res.json(detail);
+});
+
+app.post('/api/conversations', (req, res) => {
+  const ownerId = String(req.body?.ownerId || '').trim();
+  const title = String(req.body?.title || '').trim();
+
+  if (!ownerId) {
+    res.status(400).json({ ok: false, error: '缺少 ownerId' });
+    return;
+  }
+
+  const conversation = createPrivateConversation(ownerId, title);
+  res.json({
+    ok: true,
+    conversation,
+    messages: [],
+  });
+});
+
+app.delete('/api/conversations/private', (req, res) => {
+  const ownerId = String(req.query.ownerId || '').trim();
+  if (!ownerId) {
+    res.status(400).json({ ok: false, error: '缺少 ownerId' });
+    return;
+  }
+
+  clearPrivateConversations(ownerId);
+  res.json({ ok: true });
+});
+
+app.delete('/api/conversations/:id', (req, res) => {
+  const ownerId = String(req.query.ownerId || '').trim();
+  const conversationId = String(req.params.id || '').trim();
+  if (!ownerId || !conversationId) {
+    res.status(400).json({ ok: false, error: '缺少必要参数' });
+    return;
+  }
+
+  const conversation = getConversationByIdStmt.get(conversationId) as any;
+  if (!conversation || conversation.scope !== 'private' || conversation.ownerId !== ownerId) {
+    res.status(404).json({ ok: false, error: '私聊会话不存在' });
+    return;
+  }
+
+  deleteMessagesByConversationStmt.run(conversationId);
+  deleteConversationByIdStmt.run(conversationId, ownerId);
+
+  for (const key of Array.from(userAiContexts.keys())) {
+    if (key.startsWith(`${conversationId}::`)) {
+      userAiContexts.delete(key);
+    }
+  }
+
+  res.json({ ok: true });
+});
+
 app.use('/api/admin', requireAdminAuth);
 
 // 配置 API
@@ -655,6 +822,7 @@ const io = new Server(httpServer, {
 });
 
 const userAiContexts = new Map<string, Array<{ role: 'user' | 'assistant'; content: string }>>();
+const onlineUsers = new Map<string, { senderId: string; senderName: string; senderAvatar?: string; isInvisible?: boolean }>();
 const MAX_HISTORY = 15;
 
 function serializeAttachment(attachment?: any) {
@@ -673,9 +841,12 @@ function hydrateMessage(row: any) {
 function saveMessage(message: any) {
   insertMsg.run(
     message.id,
+    message.conversationId,
+    message.conversationScope,
     message.senderId ?? null,
     message.senderType,
     message.senderName,
+    message.senderAvatar ?? null,
     message.content,
     message.timestamp,
     message.isStreaming ? 1 : 0,
@@ -684,7 +855,22 @@ function saveMessage(message: any) {
 }
 
 function broadcastOnlineCount() {
-  io.emit('online_count', io.sockets.sockets.size);
+  io.emit('online_count', getVisibleOnlineUsers().length);
+}
+
+function getVisibleOnlineUsers() {
+  const deduped = new Map<string, { senderId: string; senderName: string; senderAvatar?: string; isInvisible?: boolean }>();
+
+  for (const user of onlineUsers.values()) {
+    if (!user.senderId || user.isInvisible) continue;
+    deduped.set(user.senderId, user);
+  }
+
+  return Array.from(deduped.values());
+}
+
+function broadcastOnlineUsers() {
+  io.emit('online_users', getVisibleOnlineUsers());
 }
 
 function getUserAiContext(senderId: string) {
@@ -710,41 +896,212 @@ function resolveMentionedModel(rawContent: string) {
   const mention = String(rawContent || '').match(/^@([^\s]+)/);
   if (!mention) return null;
 
-  const alias = normalizeAlias(mention[1], '');
-  if (!alias) return null;
-
   const cfg = loadConfig();
-  if (alias === normalizeAlias(cfg.triggerPrefix || 'ai', 'ai')) {
+  const token = String(mention[1] || '').trim().toLowerCase();
+  const alias = normalizeAlias(mention[1], '');
+  const defaultTokens = new Set([
+    normalizeAlias(cfg.triggerPrefix || 'ai', 'ai'),
+    String(cfg.triggerPrefix || '@AI').trim().replace(/^@+/, '').toLowerCase(),
+    'ai',
+    'ai助手',
+    '星灵',
+  ]);
+
+  if (defaultTokens.has(token) || (alias && defaultTokens.has(alias))) {
     return (getDefaultModelStmt.get() as any) || null;
   }
 
+  if (!alias) return null;
   return (getModelByAliasStmt.get(alias) as any) || null;
+}
+
+function stripLeadingMention(content: string) {
+  return String(content || '')
+    .trim()
+    .replace(/^@[^\s]+\s*/, '')
+    .trim();
+}
+
+function getConversationPreview(message: any) {
+  const content = stripLeadingMention(message?.content || '');
+  if (content) return content.slice(0, 60);
+
+  if (message?.attachment?.name) {
+    return `[附件] ${message.attachment.name}`;
+  }
+
+  return '';
+}
+
+function getConversationTitle(conversation: any, messages: any[]) {
+  if (conversation?.title) return String(conversation.title);
+
+  const source =
+    messages.find((message) => message.senderType === 'user' && (stripLeadingMention(message.content) || message.attachment?.name)) ||
+    messages.find((message) => getConversationPreview(message));
+
+  if (!source) return conversation?.scope === 'public' ? '世界大厅' : '新建对话';
+  return (stripLeadingMention(source.content) || source.attachment?.name || '新建对话').slice(0, 30);
+}
+
+function getConversationMessages(conversationId: string) {
+  return (getMessagesByConversationStmt.all(conversationId) as any[]).map(hydrateMessage);
+}
+
+function buildConversationRecord(conversation: any, messages: any[]) {
+  const latestMessage = [...messages].reverse().find((message) => getConversationPreview(message)) || messages[messages.length - 1];
+
+  return {
+    id: conversation.id,
+    title: getConversationTitle(conversation, messages),
+    scope: conversation.scope,
+    description: conversation.description || '',
+    lastMessage: getConversationPreview(latestMessage),
+    timestamp: latestMessage?.timestamp || conversation.updatedAt || conversation.createdAt || Date.now(),
+    messageCount: messages.length,
+    readOnly: false,
+    onlineCount: conversation.scope === 'public' ? getVisibleOnlineUsers().length : undefined,
+    isDefault: !!conversation.isDefault,
+  };
+}
+
+function getConversationOverview(ownerId: string) {
+  const publicConversation = getPublicConversationStmt.get() as any;
+  const publicMessages = getConversationMessages('public-lobby');
+  const privateConversations = ownerId
+    ? (getPrivateConversationsByOwnerStmt.all(ownerId) as any[]).map((conversation) =>
+        buildConversationRecord(conversation, getConversationMessages(conversation.id))
+      )
+    : [];
+
+  return {
+    publicConversation: buildConversationRecord(publicConversation, publicMessages),
+    privateConversations,
+  };
+}
+
+function getConversationDetail(conversationId: string, ownerId: string) {
+  const conversation = getConversationByIdStmt.get(conversationId) as any;
+  if (!conversation) return null;
+  if (conversation.scope === 'private' && conversation.ownerId !== ownerId) return null;
+
+  const messages = getConversationMessages(conversationId);
+  return {
+    conversation: buildConversationRecord(conversation, messages),
+    messages,
+  };
+}
+
+function createPrivateConversation(ownerId: string, rawTitle?: string) {
+  const now = Date.now();
+  const existingCount = ownerId ? (getPrivateConversationsByOwnerStmt.all(ownerId) as any[]).length : 0;
+  const conversation = {
+    id: randomUUID(),
+    ownerId,
+    title: String(rawTitle || '').trim() || `新建对话 ${existingCount + 1}`,
+    scope: 'private',
+    description: '只有你和 AI 可见的专属对话。',
+    isDefault: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  insertConversationStmt.run(conversation);
+  return buildConversationRecord(conversation, []);
+}
+
+function clearPrivateConversations(ownerId: string) {
+  const privateConversations = getPrivateConversationsByOwnerStmt.all(ownerId) as any[];
+  deleteMessagesByOwnerPrivateStmt.run(ownerId);
+  deletePrivateConversationsByOwnerStmt.run(ownerId);
+
+  for (const conversation of privateConversations) {
+    for (const key of Array.from(userAiContexts.keys())) {
+      if (key.startsWith(`${conversation.id}::`)) {
+        userAiContexts.delete(key);
+      }
+    }
+  }
+}
+
+function touchConversation(conversationId: string) {
+  const conversation = getConversationByIdStmt.get(conversationId) as any;
+  if (!conversation) return;
+
+  updateConversationStmt.run({
+    id: conversation.id,
+    title: conversation.title,
+    description: conversation.description || '',
+    updatedAt: Date.now(),
+  });
+}
+
+function getConversationContextKey(conversation: any, senderId: string, modelAlias: string) {
+  if (conversation.scope === 'public') {
+    return `${conversation.id}::${modelAlias}`;
+  }
+  return `${conversation.id}::${modelAlias}`;
+}
+
+function buildPublicAiMessages(conversationId: string) {
+  const recentMessages = getConversationMessages(conversationId)
+    .filter((message) => message.senderType === 'user' || message.senderType === 'ai')
+    .slice(-12);
+
+  return recentMessages
+    .map((message) => {
+      if (message.senderType === 'ai') {
+        return {
+          role: 'assistant' as const,
+          content: message.content,
+        };
+      }
+
+      return {
+        role: 'user' as const,
+        content: stripLeadingMention(message.content),
+      };
+    })
+    .filter((message) => message.content);
+}
+
+function getSocketIdsForUser(senderId: string) {
+  return Array.from(onlineUsers.entries())
+    .filter(([, user]) => user.senderId === senderId)
+    .map(([socketId]) => socketId);
+}
+
+function emitToConversation(conversation: any, senderId: string, event: string, payload: any) {
+  if (conversation.scope === 'public') {
+    io.emit(event, payload);
+    return;
+  }
+
+  const socketIds = getSocketIdsForUser(senderId);
+  if (socketIds.length === 0) return;
+  socketIds.forEach((socketId) => io.to(socketId).emit(event, payload));
 }
 
 io.on('connection', (socket) => {
   console.log('User connected:', socket.id);
-  const history = getRecentMsgs.all().reverse().map(hydrateMessage);
-  socket.emit('load_history', history);
+  socket.emit('online_users', getVisibleOnlineUsers());
+  broadcastOnlineUsers();
   broadcastOnlineCount();
 
   socket.on('disconnect', () => {
+    onlineUsers.delete(socket.id);
+    broadcastOnlineUsers();
     broadcastOnlineCount();
-  });
-
-  socket.on('clear_context', (data) => {
-    const senderId = String(data?.senderId || '').trim();
-    if (!senderId) return;
-
-    try {
-      userAiContexts.delete(senderId);
-      socket.emit('context_cleared', { senderId });
-    } catch (e) {
-      console.error('clear_context error:', e);
-    }
   });
 
   socket.on('client_send_message', async (data) => {
     const rawContent = String(data?.content || '');
+    const senderId = String(data?.senderId || '').trim();
+    const conversationId = String(data?.conversationId || '').trim() || 'public-lobby';
+    const conversation = getConversationByIdStmt.get(conversationId) as any;
+    if (!senderId || !conversation) return;
+    if (conversation.scope === 'private' && conversation.ownerId !== senderId) return;
+
     const blockedWord = checkSensitiveWords(rawContent);
     if (blockedWord) {
       socket.emit('send_blocked', {
@@ -757,31 +1114,42 @@ io.on('connection', (socket) => {
     const cleanContent = filter.filter(rawContent);
     const newMessage: any = {
       ...data,
+      conversationId: conversation.id,
+      conversationScope: conversation.scope,
       content: cleanContent,
       id: uuidv4(),
       timestamp: Date.now(),
     };
 
     saveMessage(newMessage);
-    io.emit('server_broadcast_message', newMessage);
+    touchConversation(conversation.id);
+    emitToConversation(conversation, senderId, 'server_broadcast_message', newMessage);
 
     const cfg = loadConfig();
-    const senderId = String(data.senderId || '').trim();
-    const targetModel = cfg.enabled ? resolveMentionedModel(rawContent) : null;
+    const targetModel = conversation.scope === 'private'
+      ? ((getDefaultModelStmt.get() as any) || null)
+      : (cfg.enabled ? resolveMentionedModel(rawContent) : null);
 
-    if (targetModel && senderId) {
+    if (targetModel) {
       const mentionMatch = rawContent.match(/^@([^\s]+)/);
-      const mentionToken = mentionMatch?.[0] || cfg.triggerPrefix || '@AI';
-      const aiInput = cleanContent.slice(mentionToken.length).trim() || cleanContent;
-      const contextKey = getContextKey(senderId, targetModel.alias);
-      pushUserAiContext(contextKey, { role: 'user', content: aiInput });
+      const mentionToken = mentionMatch?.[0] || '@星灵';
+      const aiInput = conversation.scope === 'public'
+        ? (cleanContent.slice(mentionToken.length).trim() || cleanContent)
+        : cleanContent;
+      const contextKey = getConversationContextKey(conversation, senderId, targetModel.alias);
+      if (conversation.scope === 'private') {
+        pushUserAiContext(contextKey, { role: 'user', content: aiInput });
+      }
 
       const aiMsgId = uuidv4();
-      io.emit('server_broadcast_message', {
+      emitToConversation(conversation, senderId, 'server_broadcast_message', {
         id: aiMsgId,
+        conversationId: conversation.id,
+        conversationScope: conversation.scope,
         senderId: `ai:${targetModel.id}`,
         senderType: 'ai',
-        senderName: targetModel.alias === (cfg.defaultModelAlias || 'ai') ? `AI助手 · ${targetModel.name}` : targetModel.name,
+        senderName: '星灵 [AI]',
+        senderAvatar: '',
         content: '', timestamp: Date.now(), isStreaming: true
       });
 
@@ -795,7 +1163,9 @@ io.on('connection', (socket) => {
           temperature: cfg.temperature ?? 0.7,
           messages: [
             { role: "system", content: cfg.systemPrompt || '你是一个专业的AI助手。' },
-            ...getUserAiContext(contextKey)
+            ...(conversation.scope === 'public'
+              ? buildPublicAiMessages(conversation.id)
+              : getUserAiContext(contextKey))
           ],
           stream: true,
         });
@@ -805,23 +1175,47 @@ io.on('connection', (socket) => {
           const content = chunk.choices[0]?.delta?.content || "";
           if (content) {
             fullContent += content;
-            io.emit('ai_stream_chunk', { id: aiMsgId, chunk: filter.filter(content), isFinal: false });
+            emitToConversation(conversation, senderId, 'ai_stream_chunk', {
+              id: aiMsgId,
+              conversationId: conversation.id,
+              conversationScope: conversation.scope,
+              chunk: filter.filter(content),
+              isFinal: false,
+            });
           }
         }
         saveMessage({
           id: aiMsgId,
+          conversationId: conversation.id,
+          conversationScope: conversation.scope,
           senderId: `ai:${targetModel.id}`,
           senderType: 'ai',
-          senderName: targetModel.alias === (cfg.defaultModelAlias || 'ai') ? `AI助手 · ${targetModel.name}` : targetModel.name,
+          senderName: '星灵 [AI]',
+          senderAvatar: '',
           content: filter.filter(fullContent),
           timestamp: Date.now(),
           isStreaming: false,
         });
-        io.emit('ai_stream_chunk', { id: aiMsgId, chunk: '', isFinal: true });
-        pushUserAiContext(contextKey, { role: 'assistant', content: fullContent });
+        touchConversation(conversation.id);
+        emitToConversation(conversation, senderId, 'ai_stream_chunk', {
+          id: aiMsgId,
+          conversationId: conversation.id,
+          conversationScope: conversation.scope,
+          chunk: '',
+          isFinal: true,
+        });
+        if (conversation.scope === 'private') {
+          pushUserAiContext(contextKey, { role: 'assistant', content: fullContent });
+        }
       } catch (error: any) {
         console.error('AI Error:', error?.message || error);
-        io.emit('ai_stream_chunk', { id: aiMsgId, chunk: `\n[AI调用失败: ${error?.message || '未知错误'}]`, isFinal: true });
+        emitToConversation(conversation, senderId, 'ai_stream_chunk', {
+          id: aiMsgId,
+          conversationId: conversation.id,
+          conversationScope: conversation.scope,
+          chunk: `\n[AI调用失败: ${error?.message || '未知错误'}]`,
+          isFinal: true,
+        });
       }
     }
   });
@@ -829,11 +1223,16 @@ io.on('connection', (socket) => {
   socket.on('client_update_profile', (data) => {
     const senderId = String(data?.senderId || '').trim();
     const senderName = normalizeSenderName(data?.senderName || '');
+    const senderAvatar = String(data?.senderAvatar || '').trim();
+    const isInvisible = !!data?.isInvisible;
     if (!senderId || !senderName) return;
 
     try {
-      updateSenderNameById.run(senderName, senderId);
-      io.emit('profile_updated', { senderId, senderName });
+      onlineUsers.set(socket.id, { senderId, senderName, senderAvatar, isInvisible });
+      updateSenderProfileById.run(senderName, senderAvatar || null, senderId);
+      io.emit('profile_updated', { senderId, senderName, senderAvatar, isInvisible });
+      broadcastOnlineUsers();
+      broadcastOnlineCount();
     } catch (error) {
       console.error('profile update error:', error);
     }

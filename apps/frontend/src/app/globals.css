@@ -13,20 +13,6 @@ body {
   background: white;
 }
 
-/* 强制图标保底尺寸，防止 Tailwind 加载前显示巨大 */
-svg {
-  width: 1.25rem !important;
-  height: 1.25rem !important;
-  display: inline-block;
-  vertical-align: middle;
-}
-
-/* 针对 Header 等特殊位置的图标做微调 */
-header svg {
-  width: 1.5rem !important;
-  height: 1.5rem !important;
-}
-
 .custom-scrollbar {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
@@ -36,8 +22,8 @@ header svg {
   scrollbar-color: #cbd5e1 transparent;
 }
 .custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 4px;
+  height: 4px;
 }
 .custom-scrollbar::-webkit-scrollbar-track {
   background: transparent;
@@ -48,8 +34,8 @@ header svg {
   transition: background 0.2s;
 }
 .custom-scrollbar:hover::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #e2e8f0;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #cbd5e1;
 }
