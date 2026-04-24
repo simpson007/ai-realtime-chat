@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useChatStore } from '@/store/useChatStore';
 import { Sidebar } from '@/components/Sidebar';
 import { ChatArea } from '@/components/ChatArea';
+import { GuestPromptModal } from '@/components/GuestPromptModal';
 import { fetchConversationDetail, fetchConversationList } from '@/lib/backend';
 
 export default function Home() {
@@ -47,6 +48,7 @@ export default function Home() {
         <Sidebar />
         <ChatArea />
       </div>
+      <GuestPromptModal />
 
       {/* Global Background Decorations (Desktop Only) */}
       <div className="hidden lg:block fixed top-[-10%] right-[-5%] w-[500px] h-[500px] bg-primary/5 rounded-full blur-[120px] pointer-events-none -z-10" />

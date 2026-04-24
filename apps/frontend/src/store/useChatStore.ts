@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { Conversation, Message, OnlineUser } from '@shared/types/chat';
+import { GuestAiUsage, LoginPromptReason } from '@/lib/guestAccess';
 
 interface ChatState {
   publicConversation: Conversation | null;
@@ -16,6 +17,9 @@ interface ChatState {
   onlineUsers: OnlineUser[];
   isAiTyping: boolean;
   isSidebarOpen: boolean;
+  isLoggedIn: boolean;
+  guestAiUsage: GuestAiUsage;
+  loginPromptReason: LoginPromptReason | null;
 
   hydrateConversationOverview: (publicConversation: Conversation, privateConversations: Conversation[]) => void;
   setConversationMessages: (conversationId: string, messages: Message[]) => void;
@@ -36,6 +40,10 @@ interface ChatState {
   setIsAiTyping: (isTyping: boolean) => void;
   setSidebarOpen: (isOpen: boolean) => void;
   toggleSidebar: () => void;
+  setAuthState: (isLoggedIn: boolean) => void;
+  setGuestAiUsage: (usage: GuestAiUsage) => void;
+  openLoginPrompt: (reason: LoginPromptReason) => void;
+  closeLoginPrompt: () => void;
 }
 
 function stripMentionPrefix(content: string) {
@@ -96,6 +104,14 @@ export const useChatStore = create<ChatState>((set) => ({
   onlineUsers: [],
   isAiTyping: false,
   isSidebarOpen: false,
+  isLoggedIn: false,
+  guestAiUsage: {
+    dateKey: '',
+    used: 0,
+    remaining: 5,
+    limit: 5,
+  },
+  loginPromptReason: null,
 
   hydrateConversationOverview: (publicConversation, privateConversations) =>
     set((state) => ({
@@ -224,11 +240,22 @@ export const useChatStore = create<ChatState>((set) => ({
         message.id === id ? { ...message, content, isStreaming } : message
       );
 
+      const nextPublicConversation =
+        state.publicConversation?.id === conversationId
+          ? updateConversationPreview(state.publicConversation, nextMessages)
+          : state.publicConversation;
+
+      const nextPrivateConversations = state.privateConversations.map((conversation) =>
+        conversation.id === conversationId ? updateConversationPreview(conversation, nextMessages) : conversation
+      );
+
       return {
         messagesByConversation: {
           ...state.messagesByConversation,
           [conversationId]: nextMessages,
         },
+        publicConversation: nextPublicConversation,
+        privateConversations: nextPrivateConversations,
       };
     }),
 
@@ -260,4 +287,8 @@ export const useChatStore = create<ChatState>((set) => ({
   setIsAiTyping: (isTyping) => set({ isAiTyping: isTyping }),
   setSidebarOpen: (isOpen) => set({ isSidebarOpen: isOpen }),
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
+  setAuthState: (isLoggedIn) => set({ isLoggedIn }),
+  setGuestAiUsage: (guestAiUsage) => set({ guestAiUsage }),
+  openLoginPrompt: (loginPromptReason) => set({ loginPromptReason }),
+  closeLoginPrompt: () => set({ loginPromptReason: null }),
 }));

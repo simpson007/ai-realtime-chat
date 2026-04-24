@@ -124,6 +124,11 @@ const insertMsg = db.prepare(`
   INSERT INTO messages (id, conversationId, conversationScope, senderId, senderType, senderName, senderAvatar, content, timestamp, isStreaming, attachment)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
+const updateMessageStmt = db.prepare(`
+  UPDATE messages
+  SET content = ?, isStreaming = ?, timestamp = ?, senderName = ?, senderAvatar = ?, attachment = ?
+  WHERE id = ?
+`);
 const updateSenderProfileById = db.prepare(`
   UPDATE messages
   SET senderName = ?, senderAvatar = ?
@@ -352,6 +357,7 @@ ensureLegacyDefaultService();
 
 function ensureBaseConversations() {
   const publicLobby = getPublicConversationStmt.get() as any;
+  const lobbyDescription = '全站用户的公共交流空间';
   if (!publicLobby) {
     const now = Date.now();
     insertConversationStmt.run({
@@ -359,11 +365,17 @@ function ensureBaseConversations() {
       ownerId: null,
       title: '世界大厅',
       scope: 'public',
-      description: '随时加入正在发生的热烈讨论。',
+      description: lobbyDescription,
       isDefault: 1,
       createdAt: now,
       updatedAt: now,
     });
+  } else if (publicLobby.description !== lobbyDescription) {
+    db.prepare(`
+      UPDATE conversations
+      SET description = ?, updatedAt = ?
+      WHERE id = 'public-lobby'
+    `).run(lobbyDescription, Date.now());
   }
 
   db.exec(`
@@ -854,6 +866,18 @@ function saveMessage(message: any) {
   );
 }
 
+function overwriteMessage(message: any) {
+  updateMessageStmt.run(
+    message.content,
+    message.isStreaming ? 1 : 0,
+    message.timestamp,
+    message.senderName,
+    message.senderAvatar ?? null,
+    serializeAttachment(message.attachment),
+    message.id,
+  );
+}
+
 function broadcastOnlineCount() {
   io.emit('online_count', getVisibleOnlineUsers().length);
 }
@@ -1065,6 +1089,171 @@ function buildPublicAiMessages(conversationId: string) {
     .filter((message) => message.content);
 }
 
+function buildPrivateAiMessages(conversationId: string, stopBeforeMessageId?: string) {
+  const messages = getConversationMessages(conversationId)
+    .filter((message) => message.senderType === 'user' || message.senderType === 'ai');
+
+  const stopIndex = stopBeforeMessageId
+    ? messages.findIndex((message) => message.id === stopBeforeMessageId)
+    : -1;
+  const relevantMessages =
+    stopIndex >= 0
+      ? messages.slice(0, stopIndex)
+      : messages;
+
+  return relevantMessages
+    .map((message) => {
+      if (message.senderType === 'ai') {
+        return {
+          role: 'assistant' as const,
+          content: message.content,
+        };
+      }
+
+      return {
+        role: 'user' as const,
+        content: message.content,
+      };
+    })
+    .filter((message) => message.content);
+}
+
+async function streamAiReply(options: {
+  conversation: any;
+  senderId: string;
+  cfg: any;
+  targetModel: any;
+  aiMsgId: string;
+  contextMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  replaceExisting?: boolean;
+  existingMessage?: any;
+}) {
+  const {
+    conversation,
+    senderId,
+    cfg,
+    targetModel,
+    aiMsgId,
+    contextMessages,
+    replaceExisting = false,
+    existingMessage,
+  } = options;
+
+  if (!replaceExisting) {
+    emitToConversation(conversation, senderId, 'server_broadcast_message', {
+      id: aiMsgId,
+      conversationId: conversation.id,
+      conversationScope: conversation.scope,
+      senderId: `ai:${targetModel.id}`,
+      senderType: 'ai',
+      senderName: '星灵 [AI]',
+      senderAvatar: '',
+      content: '',
+      timestamp: Date.now(),
+      isStreaming: true,
+    });
+  } else {
+    emitToConversation(conversation, senderId, 'ai_stream_chunk', {
+      id: aiMsgId,
+      conversationId: conversation.id,
+      conversationScope: conversation.scope,
+      chunk: '',
+      isFinal: false,
+      replace: false,
+    });
+  }
+
+  try {
+    const client = new OpenAI({
+      apiKey: targetModel.apiKey || 'sk-fake',
+      baseURL: targetModel.baseURL || 'https://api.openai.com/v1',
+    });
+    const stream = await client.chat.completions.create({
+      model: targetModel.name || 'gpt-4o-mini',
+      temperature: cfg.temperature ?? 0.7,
+      messages: contextMessages,
+      stream: true,
+    });
+
+    let fullContent = '';
+    let hasReplacedCurrentMessage = false;
+    for await (const chunk of stream) {
+      const content = chunk.choices[0]?.delta?.content || '';
+      if (!content) continue;
+
+      const filteredChunk = filter.filter(content);
+      fullContent += content;
+      emitToConversation(conversation, senderId, 'ai_stream_chunk', {
+        id: aiMsgId,
+        conversationId: conversation.id,
+        conversationScope: conversation.scope,
+        chunk: filteredChunk,
+        isFinal: false,
+        replace: replaceExisting && !hasReplacedCurrentMessage,
+      });
+      hasReplacedCurrentMessage = true;
+    }
+
+    const persistedMessage = {
+      id: aiMsgId,
+      conversationId: conversation.id,
+      conversationScope: conversation.scope,
+      senderId: `ai:${targetModel.id}`,
+      senderType: 'ai',
+      senderName: '星灵 [AI]',
+      senderAvatar: '',
+      content: filter.filter(fullContent),
+      timestamp: existingMessage?.timestamp || Date.now(),
+      isStreaming: false,
+      attachment: undefined,
+    };
+
+    if (replaceExisting) {
+      overwriteMessage(persistedMessage);
+    } else {
+      saveMessage(persistedMessage);
+      touchConversation(conversation.id);
+    }
+
+    emitToConversation(conversation, senderId, 'ai_stream_chunk', {
+      id: aiMsgId,
+      conversationId: conversation.id,
+      conversationScope: conversation.scope,
+      chunk: '',
+      isFinal: true,
+      replace: replaceExisting && !hasReplacedCurrentMessage,
+    });
+  } catch (error: any) {
+    console.error('AI Error:', error?.message || error);
+    const errorContent = `\n[AI调用失败: ${error?.message || '未知错误'}]`;
+
+    if (replaceExisting) {
+      overwriteMessage({
+        id: aiMsgId,
+        conversationId: conversation.id,
+        conversationScope: conversation.scope,
+        senderId: existingMessage?.senderId || `ai:${targetModel.id}`,
+        senderType: 'ai',
+        senderName: '星灵 [AI]',
+        senderAvatar: '',
+        content: errorContent,
+        timestamp: existingMessage?.timestamp || Date.now(),
+        isStreaming: false,
+        attachment: undefined,
+      });
+    }
+
+    emitToConversation(conversation, senderId, 'ai_stream_chunk', {
+      id: aiMsgId,
+      conversationId: conversation.id,
+      conversationScope: conversation.scope,
+      chunk: errorContent,
+      isFinal: true,
+      replace: replaceExisting,
+    });
+  }
+}
+
 function getSocketIdsForUser(senderId: string) {
   return Array.from(onlineUsers.entries())
     .filter(([, user]) => user.senderId === senderId)
@@ -1136,88 +1325,59 @@ io.on('connection', (socket) => {
       const aiInput = conversation.scope === 'public'
         ? (cleanContent.slice(mentionToken.length).trim() || cleanContent)
         : cleanContent;
-      const contextKey = getConversationContextKey(conversation, senderId, targetModel.alias);
-      if (conversation.scope === 'private') {
-        pushUserAiContext(contextKey, { role: 'user', content: aiInput });
-      }
-
       const aiMsgId = uuidv4();
-      emitToConversation(conversation, senderId, 'server_broadcast_message', {
-        id: aiMsgId,
-        conversationId: conversation.id,
-        conversationScope: conversation.scope,
-        senderId: `ai:${targetModel.id}`,
-        senderType: 'ai',
-        senderName: '星灵 [AI]',
-        senderAvatar: '',
-        content: '', timestamp: Date.now(), isStreaming: true
+      await streamAiReply({
+        conversation,
+        senderId,
+        cfg,
+        targetModel,
+        aiMsgId,
+        contextMessages: [
+          { role: 'system', content: cfg.systemPrompt || '你是一个专业的AI助手。' },
+          ...(conversation.scope === 'public'
+            ? buildPublicAiMessages(conversation.id)
+            : buildPrivateAiMessages(conversation.id))
+        ],
       });
-
-      try {
-        const client = new OpenAI({
-          apiKey: targetModel.apiKey || 'sk-fake',
-          baseURL: targetModel.baseURL || 'https://api.openai.com/v1',
-        });
-        const stream = await client.chat.completions.create({
-          model: targetModel.name || 'gpt-4o-mini',
-          temperature: cfg.temperature ?? 0.7,
-          messages: [
-            { role: "system", content: cfg.systemPrompt || '你是一个专业的AI助手。' },
-            ...(conversation.scope === 'public'
-              ? buildPublicAiMessages(conversation.id)
-              : getUserAiContext(contextKey))
-          ],
-          stream: true,
-        });
-
-        let fullContent = '';
-        for await (const chunk of stream) {
-          const content = chunk.choices[0]?.delta?.content || "";
-          if (content) {
-            fullContent += content;
-            emitToConversation(conversation, senderId, 'ai_stream_chunk', {
-              id: aiMsgId,
-              conversationId: conversation.id,
-              conversationScope: conversation.scope,
-              chunk: filter.filter(content),
-              isFinal: false,
-            });
-          }
-        }
-        saveMessage({
-          id: aiMsgId,
-          conversationId: conversation.id,
-          conversationScope: conversation.scope,
-          senderId: `ai:${targetModel.id}`,
-          senderType: 'ai',
-          senderName: '星灵 [AI]',
-          senderAvatar: '',
-          content: filter.filter(fullContent),
-          timestamp: Date.now(),
-          isStreaming: false,
-        });
-        touchConversation(conversation.id);
-        emitToConversation(conversation, senderId, 'ai_stream_chunk', {
-          id: aiMsgId,
-          conversationId: conversation.id,
-          conversationScope: conversation.scope,
-          chunk: '',
-          isFinal: true,
-        });
-        if (conversation.scope === 'private') {
-          pushUserAiContext(contextKey, { role: 'assistant', content: fullContent });
-        }
-      } catch (error: any) {
-        console.error('AI Error:', error?.message || error);
-        emitToConversation(conversation, senderId, 'ai_stream_chunk', {
-          id: aiMsgId,
-          conversationId: conversation.id,
-          conversationScope: conversation.scope,
-          chunk: `\n[AI调用失败: ${error?.message || '未知错误'}]`,
-          isFinal: true,
-        });
-      }
     }
+  });
+
+  socket.on('client_regenerate_ai_message', async (data) => {
+    const senderId = String(data?.senderId || '').trim();
+    const conversationId = String(data?.conversationId || '').trim();
+    const targetMessageId = String(data?.messageId || '').trim();
+    if (!senderId || !conversationId || !targetMessageId) return;
+
+    const conversation = getConversationByIdStmt.get(conversationId) as any;
+    if (!conversation || conversation.scope !== 'private' || conversation.ownerId !== senderId) return;
+
+    const messages = getConversationMessages(conversation.id);
+    const targetIndex = messages.findIndex((message) => message.id === targetMessageId);
+    if (targetIndex <= 0) return;
+
+    const targetMessage = messages[targetIndex];
+    if (!targetMessage || targetMessage.senderType !== 'ai') return;
+
+    const sourceMessageExists = [...messages.slice(0, targetIndex)].some((message) => message.senderType === 'user');
+    if (!sourceMessageExists) return;
+
+    const cfg = loadConfig();
+    const targetModel = (getDefaultModelStmt.get() as any) || null;
+    if (!targetModel) return;
+
+    await streamAiReply({
+      conversation,
+      senderId,
+      cfg,
+      targetModel,
+      aiMsgId: targetMessage.id,
+      replaceExisting: true,
+      existingMessage: targetMessage,
+      contextMessages: [
+        { role: 'system', content: cfg.systemPrompt || '你是一个专业的AI助手。' },
+        ...buildPrivateAiMessages(conversation.id, targetMessage.id),
+      ],
+    });
   });
 
   socket.on('client_update_profile', (data) => {

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { useChatStore } from '@/store/useChatStore';
 import { getSocketServerUrl } from '@/lib/backend';
+import { getGuestAiUsage, isLoggedIn } from '@/lib/guestAccess';
 import { Message, OnlineUser } from '@shared/types/chat';
 
 const USERNAME_STORAGE_KEY = 'chat-persistent-username';
@@ -96,6 +97,8 @@ export const useSocket = () => {
     setOnlineCount,
     setOnlineUsers,
     setIsAiTyping,
+    setAuthState,
+    setGuestAiUsage,
   } = useChatStore();
 
   useEffect(() => {
@@ -113,6 +116,8 @@ export const useSocket = () => {
     setMyName(persistentName);
     setMyAvatar(persistentAvatar);
     setInvisibleMode(persistentInvisible);
+    setAuthState(isLoggedIn());
+    setGuestAiUsage(getGuestAiUsage());
 
     const socket = io(getSocketServerUrl(), {
       path: '/socket.io',
@@ -169,7 +174,7 @@ export const useSocket = () => {
       }
     });
 
-    socket.on('ai_stream_chunk', (data: { id: string; conversationId: string; chunk: string; isFinal: boolean }) => {
+    socket.on('ai_stream_chunk', (data: { id: string; conversationId: string; chunk: string; isFinal: boolean; replace?: boolean }) => {
       const state = useChatStore.getState();
 
       if (!data.isFinal) {
@@ -182,7 +187,12 @@ export const useSocket = () => {
       const existingMessage = existingMessages.find((message) => message.id === data.id);
 
       if (existingMessage) {
-        updateMessage(data.conversationId, data.id, existingMessage.content + data.chunk, !data.isFinal);
+        updateMessage(
+          data.conversationId,
+          data.id,
+          data.replace ? data.chunk : existingMessage.content + data.chunk,
+          !data.isFinal,
+        );
       } else {
         addMessage({
           id: data.id,
@@ -237,7 +247,7 @@ export const useSocket = () => {
       window.removeEventListener('chat-update-visibility', handleVisibilityUpdate);
       socket.disconnect();
     };
-  }, [addMessage, updateMessage, updateSenderProfile, setMyId, setMyName, setMyAvatar, setInvisibleMode, setConnected, setOnlineCount, setOnlineUsers, setIsAiTyping]);
+  }, [addMessage, updateMessage, updateSenderProfile, setMyId, setMyName, setMyAvatar, setInvisibleMode, setConnected, setOnlineCount, setOnlineUsers, setIsAiTyping, setAuthState, setGuestAiUsage]);
 
   const sendMessage = (conversationId: string, content: string, attachment?: import('@shared/types/chat').Attachment) => {
     if (!socketRef.current) return;
@@ -256,5 +266,15 @@ export const useSocket = () => {
     });
   };
 
-  return { sendMessage };
+  const regenerateMessage = (conversationId: string, messageId: string) => {
+    if (!socketRef.current) return;
+
+    socketRef.current.emit('client_regenerate_ai_message', {
+      conversationId,
+      messageId,
+      senderId: myIdRef.current || getPersistentUserId(),
+    });
+  };
+
+  return { sendMessage, regenerateMessage };
 };

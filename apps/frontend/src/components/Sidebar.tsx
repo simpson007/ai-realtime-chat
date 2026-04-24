@@ -1,7 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, User, X, Camera, PencilLine, Plus, Globe2, EyeOff, Trash2, ChevronDown } from 'lucide-react';
+import { Sparkles, User, X, Camera, PencilLine, Plus, Globe2, EyeOff, Trash2, ChevronDown, LogIn } from 'lucide-react';
 import { useChatStore } from '@/store/useChatStore';
 import { clearPrivateConversations, createPrivateConversation, deletePrivateConversation, fetchConversationDetail } from '@/lib/backend';
 import { Conversation } from '@shared/types/chat';
@@ -49,6 +50,7 @@ export const Sidebar = () => {
     myAvatar,
     isInvisible,
     isConnected,
+    isLoggedIn,
     isSidebarOpen,
     setSidebarOpen,
     addPrivateConversation,
@@ -56,7 +58,18 @@ export const Sidebar = () => {
     removePrivateConversation,
     selectConversation,
     setConversationMessages,
+    openLoginPrompt,
   } = useChatStore();
+
+  const openProfileEditor = () => {
+    if (!isLoggedIn) {
+      openLoginPrompt('profile');
+      setIsProfileMenuOpen(false);
+      return;
+    }
+
+    setIsProfileEditorOpen(true);
+  };
 
   useEffect(() => {
     if (!isProfileEditorOpen) return;
@@ -301,7 +314,7 @@ export const Sidebar = () => {
                     <Globe2 size={16} className={activeScope === 'public' ? 'text-primary' : 'text-slate-400'} />
                     <span className="truncate">{publicConversation?.title || '世界大厅'}</span>
                   </div>
-                  <div className="mt-2 text-xs opacity-70">{publicConversation?.description || '所有人都能交流，@星灵 才会回复。'}</div>
+                  <div className="mt-2 text-xs opacity-70">{publicConversation?.description || '随全站用户的公共交流空间'}</div>
                 </div>
                 <span className="shrink-0 text-[10px] opacity-60">🟢 {publicConversation?.onlineCount ?? 0}人在线</span>
               </div>
@@ -356,9 +369,18 @@ export const Sidebar = () => {
         </div>
 
         <div className="p-4 border-t border-slate-50">
+          {!isLoggedIn && (
+            <Link
+              href="/login"
+              className="mb-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-primary/15 bg-primary-50 px-4 py-3 text-sm font-medium text-primary transition-colors hover:bg-primary-100"
+            >
+              <LogIn size={16} />
+              去登录，解锁更多 AI 权益
+            </Link>
+          )}
           <div className="relative" ref={menuRef}>
             <div className="p-3 bg-slate-50/50 rounded-2xl flex items-center justify-between group hover:bg-slate-50 transition-all">
-              <button onClick={() => setIsProfileEditorOpen(true)} className="flex items-center gap-3 text-left min-w-0">
+              <button onClick={openProfileEditor} className="flex items-center gap-3 text-left min-w-0">
                 <div className="relative shrink-0">
                   <Avatar src={myAvatar} name={myName || '用户头像'} />
                   {isConnected && !isInvisible && (
@@ -367,8 +389,8 @@ export const Sidebar = () => {
                 </div>
                 <div className="flex flex-col min-w-0">
                   <span className="text-sm font-semibold text-slate-800 truncate max-w-[110px]">{myName || '张三'}</span>
-                  <span className={`text-[10px] font-medium ${isInvisible ? 'text-slate-400' : 'text-green-500'}`}>
-                    {isInvisible ? '大厅隐身中' : '在线'}
+                  <span className={`text-[10px] font-medium ${!isLoggedIn ? 'text-amber-500' : isInvisible ? 'text-slate-400' : 'text-green-500'}`}>
+                    {!isLoggedIn ? '游客模式' : isInvisible ? '大厅隐身中' : '在线'}
                   </span>
                 </div>
               </button>
@@ -386,7 +408,7 @@ export const Sidebar = () => {
                 <button
                   onClick={() => {
                     setIsProfileMenuOpen(false);
-                    setIsProfileEditorOpen(true);
+                    openProfileEditor();
                   }}
                   className="w-full rounded-xl px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2"
                 >

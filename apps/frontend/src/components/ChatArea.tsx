@@ -7,6 +7,8 @@ import { useSocket } from '@/hooks/useSocket';
 import { MessageItem, TypingIndicator } from './MessageItems';
 import { Attachment, Conversation, Message } from '@shared/types/chat';
 import { fetchConversationDetail } from '@/lib/backend';
+import { checkSensitiveWords } from '@/utils/sensitiveWords';
+import { consumeGuestAiUsage, getGuestAiUsage } from '@/lib/guestAccess';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024;
 const ALL_EMOJIS = [
@@ -56,11 +58,15 @@ export const ChatArea = () => {
     myName,
     onlineCount,
     onlineUsers,
+    isLoggedIn,
+    guestAiUsage,
     toggleSidebar,
     selectConversation,
     setConversationMessages,
+    setGuestAiUsage,
+    openLoginPrompt,
   } = useChatStore();
-  const { sendMessage } = useSocket();
+  const { sendMessage, regenerateMessage } = useSocket();
   const [inputValue, setInputValue] = useState('');
   const [pendingAttachment, setPendingAttachment] = useState<Attachment | null>(null);
   const [isOnlineUsersOpen, setIsOnlineUsersOpen] = useState(false);
@@ -75,6 +81,7 @@ export const ChatArea = () => {
     : privateConversations.find((conversation) => conversation.id === activeConversationId) || null;
   const displayedMessages = messagesByConversation[activeConversationId] || [];
   const isPublicAiMode = activeScope === 'public' && inputValue.startsWith(PUBLIC_AI_PREFIX);
+  const guestAiHint = activeScope === 'private' || isPublicAiMode;
 
   useEffect(() => {
     if (!currentConversation) return;
@@ -127,9 +134,33 @@ export const ChatArea = () => {
     return () => window.removeEventListener('mousedown', handleClickOutside);
   }, [isEmojiOpen]);
 
+  useEffect(() => {
+    setInputValue('');
+    setPendingAttachment(null);
+    setIsEmojiOpen(false);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [activeConversationId, activeScope]);
+
   const handleSend = () => {
     if (!currentConversation) return;
     if (!inputValue.trim() && !pendingAttachment) return;
+
+    const trimmedContent = inputValue.trim();
+    const isAiRequest = activeScope === 'private' || (activeScope === 'public' && trimmedContent.startsWith(PUBLIC_AI_PREFIX));
+    if (checkSensitiveWords(trimmedContent)) {
+      window.alert('内容包含敏感词，请调整后再发送。');
+      return;
+    }
+
+    if (isAiRequest && !isLoggedIn) {
+      const latestUsage = getGuestAiUsage();
+      setGuestAiUsage(latestUsage);
+      if (latestUsage.remaining <= 0) {
+        openLoginPrompt('quota');
+        return;
+      }
+      setGuestAiUsage(consumeGuestAiUsage());
+    }
 
     sendMessage(currentConversation.id, inputValue.trim(), pendingAttachment || undefined);
     setInputValue('');
@@ -194,12 +225,17 @@ export const ChatArea = () => {
     const targetIndex = displayedMessages.findIndex((message) => message.id === messageId);
     if (targetIndex <= 0 || !currentConversation) return;
 
-    for (let index = targetIndex - 1; index >= 0; index -= 1) {
-      const candidate = displayedMessages[index];
-      if (candidate.senderType !== 'user') continue;
-      sendMessage(currentConversation.id, candidate.content, candidate.attachment);
-      return;
+    if (!isLoggedIn) {
+      const latestUsage = getGuestAiUsage();
+      setGuestAiUsage(latestUsage);
+      if (latestUsage.remaining <= 0) {
+        openLoginPrompt('quota');
+        return;
+      }
+      setGuestAiUsage(consumeGuestAiUsage());
     }
+
+    regenerateMessage(currentConversation.id, messageId);
   };
 
   const formatTime = (timestamp: number) =>
@@ -378,6 +414,14 @@ export const ChatArea = () => {
             className="w-full px-4 lg:px-6 py-3 lg:py-4 resize-none bg-transparent outline-none text-[14px] lg:text-[15px] placeholder:text-slate-400 min-h-[60px] lg:min-h-[100px]"
             rows={2}
           />
+
+          {!isLoggedIn && guestAiHint && (
+            <div className="px-4 lg:px-6 pb-1 text-xs text-slate-400">
+              {guestAiUsage.remaining > 0
+                ? `游客试用中，今日还可与 AI 对话 ${guestAiUsage.remaining} 次。`
+                : '今日 AI 试用次数已用完，继续逛大厅或登录后再聊。'}
+            </div>
+          )}
 
             <div className="relative px-4 lg:px-6 py-2 lg:py-3 flex items-center justify-between border-t border-slate-50 bg-slate-50/30">
               <div className="flex items-center gap-1">
