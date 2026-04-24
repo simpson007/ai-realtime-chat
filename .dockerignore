@@ -1,0 +1,11 @@
+node_modules
+apps/frontend/.next
+apps/backend/dist
+apps/backend/chat.db
+.git
+.DS_Store
+*.log
+.env
+.env.*
+!.env.production.example
+

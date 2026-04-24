@@ -1,0 +1,10 @@
+node_modules/
+apps/frontend/.next/
+apps/backend/dist/
+apps/backend/chat.db
+.env
+.env.*
+!.env.production.example
+apps/backend/.env
+*.log
+
