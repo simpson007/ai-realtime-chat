@@ -1,17 +1,54 @@
 'use client';
 
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Lock, Sparkles } from 'lucide-react';
-import { setLoggedInState } from '@/lib/guestAccess';
+import { ArrowLeft, Loader2, Lock, Mail, Sparkles } from 'lucide-react';
+import { signInWithPassword, signUpWithPassword } from '@/lib/auth';
+import { useChatStore } from '@/store/useChatStore';
 
 export default function LoginPage() {
   const router = useRouter();
+  const authStatus = useChatStore((state) => state.authStatus);
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
 
-  const handleDevLogin = () => {
-    setLoggedInState(true);
-    router.push('/');
-    router.refresh();
+  useEffect(() => {
+    if (authStatus === 'authenticated') {
+      router.replace('/');
+    }
+  }, [authStatus, router]);
+
+  const handleSubmit = async () => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+
+    try {
+      if (mode === 'signin') {
+        const { error: signInError } = await signInWithPassword(email.trim(), password);
+        if (signInError) throw signInError;
+        router.replace('/');
+        return;
+      }
+
+      const { error: signUpError } = await signUpWithPassword(
+        email.trim(),
+        password,
+        displayName.trim(),
+      );
+      if (signUpError) throw signUpError;
+      router.replace('/');
+    } catch (submitError: any) {
+      setError(submitError?.message || '登录失败，请稍后重试');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -27,7 +64,7 @@ export default function LoginPage() {
           </div>
           <h1 className="mt-4 text-2xl font-semibold text-slate-900">登录入口</h1>
           <p className="mt-2 text-sm leading-6 text-slate-500">
-            当前仓库还没有接入正式账号系统，这里先提供一个可进入的登录入口，方便把游客转化流程跑通。
+            登录后可以获得私有会话、正式身份、附件上传和多设备同步能力。
           </p>
         </div>
 
@@ -35,26 +72,67 @@ export default function LoginPage() {
           <div className="rounded-3xl border border-slate-100 bg-slate-50 px-4 py-4">
             <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
               <Sparkles size={15} className="text-primary" />
-              开发阶段体验登录
+              {mode === 'signin' ? '邮箱密码登录' : '创建新账号'}
             </div>
             <p className="mt-2 text-sm leading-6 text-slate-500">
-              点击下方按钮会在当前设备上标记为已登录，用来验证登录入口、游客配额和资料编辑解锁后的前端流程。
+              {mode === 'signin'
+                ? '使用邮箱和密码进入你的账号，继续你的聊天记录和个人资料。'
+                : '注册后会自动创建个人资料，并立即进入聊天。'}
             </p>
           </div>
 
-          <button
-            onClick={handleDevLogin}
-            className="mt-5 w-full rounded-2xl bg-primary px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-primary-dark"
-          >
-            继续登录
-          </button>
+          <div className="mt-5 space-y-3">
+            {mode === 'signup' && (
+              <input
+                value={displayName}
+                onChange={(event) => setDisplayName(event.target.value)}
+                placeholder="显示名称"
+                className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm text-slate-700 outline-none focus:border-primary/40"
+              />
+            )}
 
-          <Link
-            href="/"
+            <div className="relative">
+              <Mail size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="邮箱地址"
+                type="email"
+                className="w-full rounded-2xl border border-slate-200 py-3 pl-11 pr-4 text-sm text-slate-700 outline-none focus:border-primary/40"
+              />
+            </div>
+
+            <input
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder="密码"
+              type="password"
+              className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm text-slate-700 outline-none focus:border-primary/40"
+            />
+
+            {error && <p className="text-sm text-rose-500">{error}</p>}
+            {message && <p className="text-sm text-emerald-600">{message}</p>}
+
+            <button
+              onClick={handleSubmit}
+              disabled={busy || !email.trim() || !password.trim() || (mode === 'signup' && !displayName.trim())}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-primary px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-70"
+            >
+              {busy && <Loader2 size={16} className="animate-spin" />}
+              {mode === 'signin' ? '登录' : '注册'}
+            </button>
+          </div>
+
+          <button
+            onClick={() => {
+              setMode((current) => current === 'signin' ? 'signup' : 'signin');
+              setError('');
+              setMessage('');
+            }}
             className="mt-3 block w-full rounded-2xl border border-slate-200 px-4 py-3 text-center text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50"
           >
-            暂时继续游客模式
-          </Link>
+            {mode === 'signin' ? '还没有账号？去注册' : '已有账号？返回登录'}
+          </button>
         </div>
       </div>
     </main>

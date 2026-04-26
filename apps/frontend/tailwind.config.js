@@ -8,30 +8,34 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        primary: {
-          DEFAULT: '#7C3AED',
-          light: '#A78BFA',
-          dark: '#5B21B6',
-          100: '#F3E8FF',
-          50: '#F5F3FF',
-        },
-        sidebar: {
-          bg: '#FFFFFF',
-          item: '#F3F4F6',
-          active: '#F5F3FF',
-        },
-        chat: {
-          bg: '#F9FAFB',
+        brand: {
+          primary: '#2A5243',    // 深黛绿
+          secondary: '#4A7862',  // 柔和青
+          light: '#E6EDE8',      // 浅灰绿
+          bg: '#F5F7F6',         // 侧边栏背景
+          chat: '#FFFFFF',       // 主聊天区背景
           bubble: {
-            user: '#7C3AED',
-            ai: '#FFFFFF',
+            user: '#2A5243',
+            ai: '#F0F4F2',
+          },
+          text: {
+            title: '#1A2522',    // 极深墨绿
+            body: '#33413E',     // 深灰绿
+            sub: '#8A9A95',      // 次要辅助文字
           }
-        }
+        },
+        primary: {
+          DEFAULT: '#2A5243',
+          light: '#4A7862',
+          dark: '#1A2522',
+          100: '#E6EDE8',
+          50: '#F0F4F2',
+        },
       },
       borderRadius: {
-        '2xl': '1rem',
-        '3xl': '1.5rem',
-        '4xl': '2rem',
+        'xl': '8px',
+        '2xl': '12px',
+        '3xl': '16px',
       }
     },
   },

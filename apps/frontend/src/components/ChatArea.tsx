@@ -7,8 +7,9 @@ import { useSocket } from '@/hooks/useSocket';
 import { MessageItem, TypingIndicator } from './MessageItems';
 import { Attachment, Conversation, Message } from '@shared/types/chat';
 import { fetchConversationDetail } from '@/lib/backend';
+import { uploadUserAsset } from '@/lib/auth';
+import { consumeGuestAiUsage } from '@/lib/guestAccess';
 import { checkSensitiveWords } from '@/utils/sensitiveWords';
-import { consumeGuestAiUsage, getGuestAiUsage } from '@/lib/guestAccess';
 
 const MAX_UPLOAD_SIZE = 1024 * 1024;
 const ALL_EMOJIS = [
@@ -20,11 +21,11 @@ const ALL_EMOJIS = [
   '👍', '👎', '👏', '🙏', '🤝', '👌', '✌️', '🤞', '💪', '👀',
   '❤️', '💛', '🔥', '✨', '🎉', '🎈', '🌈', '☕', '🌞', '🍀',
 ];
-const PUBLIC_AI_PREFIX = '@星灵 ';
+const PUBLIC_AI_PREFIX = '@惊蛰 ';
 
 function normalizePublicAiPrompt(content: string) {
   return String(content || '')
-    .replace(/^@星灵\s*/, '')
+    .replace(/^@惊蛰\s*/, '')
     .trimStart();
 }
 
@@ -61,7 +62,6 @@ export const ChatArea = () => {
     isLoggedIn,
     guestAiUsage,
     toggleSidebar,
-    selectConversation,
     setConversationMessages,
     setGuestAiUsage,
     openLoginPrompt,
@@ -69,6 +69,7 @@ export const ChatArea = () => {
   const { sendMessage, regenerateMessage } = useSocket();
   const [inputValue, setInputValue] = useState('');
   const [pendingAttachment, setPendingAttachment] = useState<Attachment | null>(null);
+  const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
   const [isOnlineUsersOpen, setIsOnlineUsersOpen] = useState(false);
   const [isEmojiOpen, setIsEmojiOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -81,7 +82,6 @@ export const ChatArea = () => {
     : privateConversations.find((conversation) => conversation.id === activeConversationId) || null;
   const displayedMessages = messagesByConversation[activeConversationId] || [];
   const isPublicAiMode = activeScope === 'public' && inputValue.startsWith(PUBLIC_AI_PREFIX);
-  const guestAiHint = activeScope === 'private' || isPublicAiMode;
 
   useEffect(() => {
     if (!currentConversation) return;
@@ -144,21 +144,33 @@ export const ChatArea = () => {
   const handleSend = () => {
     if (!currentConversation) return;
     if (!inputValue.trim() && !pendingAttachment) return;
+    if (isUploadingAttachment) {
+      window.alert('附件还在上传中，请稍候。');
+      return;
+    }
 
     const trimmedContent = inputValue.trim();
-    const isAiRequest = activeScope === 'private' || (activeScope === 'public' && trimmedContent.startsWith(PUBLIC_AI_PREFIX));
     if (checkSensitiveWords(trimmedContent)) {
       window.alert('内容包含敏感词，请调整后再发送。');
       return;
     }
 
-    if (isAiRequest && !isLoggedIn) {
-      const latestUsage = getGuestAiUsage();
-      setGuestAiUsage(latestUsage);
-      if (latestUsage.remaining <= 0) {
+    if (!isLoggedIn && activeScope === 'private') {
+      openLoginPrompt('quota');
+      return;
+    }
+
+    if (!isLoggedIn && pendingAttachment) {
+      openLoginPrompt('quota');
+      return;
+    }
+
+    if (!isLoggedIn && activeScope === 'public' && isPublicAiMode) {
+      if (guestAiUsage.remaining <= 0) {
         openLoginPrompt('quota');
         return;
       }
+
       setGuestAiUsage(consumeGuestAiUsage());
     }
 
@@ -170,10 +182,14 @@ export const ChatArea = () => {
   };
 
   const handlePickAttachment = () => {
+    if (!isLoggedIn) {
+      openLoginPrompt('quota');
+      return;
+    }
     fileInputRef.current?.click();
   };
 
-  const handleAttachmentChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAttachmentChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
@@ -183,16 +199,24 @@ export const ChatArea = () => {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
+    setIsUploadingAttachment(true);
+    try {
+      const uploaded = await uploadUserAsset(file, 'attachments');
       setPendingAttachment({
         kind: file.type.startsWith('image/') ? 'image' : 'file',
         name: file.name,
-        dataUrl: String(reader.result || ''),
+        url: uploaded.url,
+        storagePath: uploaded.storagePath,
+        mimeType: file.type,
         size: file.size,
       });
-    };
-    reader.readAsDataURL(file);
+    } catch (error) {
+      console.error('Failed to upload attachment:', error);
+      window.alert('附件上传失败，请稍后重试。');
+      event.target.value = '';
+    } finally {
+      setIsUploadingAttachment(false);
+    }
   };
 
   const handleClearAttachment = () => {
@@ -226,13 +250,8 @@ export const ChatArea = () => {
     if (targetIndex <= 0 || !currentConversation) return;
 
     if (!isLoggedIn) {
-      const latestUsage = getGuestAiUsage();
-      setGuestAiUsage(latestUsage);
-      if (latestUsage.remaining <= 0) {
-        openLoginPrompt('quota');
-        return;
-      }
-      setGuestAiUsage(consumeGuestAiUsage());
+      openLoginPrompt('quota');
+      return;
     }
 
     regenerateMessage(currentConversation.id, messageId);
@@ -267,33 +286,32 @@ export const ChatArea = () => {
   }, [displayedMessages]);
 
   return (
-    <div className="flex-1 flex flex-col bg-chat-bg overflow-hidden relative">
+    <div className="flex-1 flex flex-col bg-brand-chat overflow-hidden relative">
       {isOnlineUsersOpen && activeScope === 'public' && (
-        <div className="fixed inset-0 z-[55] flex items-center justify-center bg-slate-900/20 backdrop-blur-sm px-4">
+        <div className="fixed inset-0 z-[55] flex items-center justify-center bg-brand-text-title/20 backdrop-blur-sm px-4">
           <div className="w-full max-w-sm rounded-3xl bg-white shadow-2xl p-6">
             <div className="flex items-center justify-between mb-5">
               <div>
-                <h3 className="text-lg font-semibold text-slate-800">在线用户</h3>
-                <p className="text-sm text-slate-400">{onlineCount} 人在线</p>
+                <h3 className="text-lg font-semibold text-brand-text-title">在线用户</h3>
+                <p className="text-sm text-brand-text-sub">{onlineCount} 人在线</p>
               </div>
               <button
                 onClick={() => setIsOnlineUsersOpen(false)}
-                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
+                className="p-2 rounded-xl text-brand-text-sub hover:bg-brand-light transition-colors"
               >
-                <span className="sr-only">关闭</span>
                 ×
               </button>
             </div>
 
             <div className="max-h-80 overflow-y-auto custom-scrollbar space-y-3">
               {onlineUsers.length === 0 ? (
-                <div className="rounded-2xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-400">暂无在线用户</div>
+                <div className="rounded-2xl bg-brand-bg px-4 py-6 text-center text-sm text-brand-text-sub">暂无在线用户</div>
               ) : (
                 onlineUsers.map((user) => (
-                  <div key={user.senderId} className="flex items-center gap-3 rounded-2xl bg-slate-50 px-4 py-3">
+                  <div key={user.senderId} className="flex items-center gap-3 rounded-xl bg-brand-bg px-4 py-3">
                     <OnlineUserAvatar name={user.senderName} avatar={user.senderAvatar} />
                     <div className="min-w-0">
-                      <div className="text-sm font-medium text-slate-700 truncate">{user.senderName}</div>
+                      <div className="text-sm font-medium text-brand-text-title truncate">{user.senderName}</div>
                     </div>
                   </div>
                 ))
@@ -303,30 +321,30 @@ export const ChatArea = () => {
         </div>
       )}
 
-      <header className="h-16 px-4 lg:px-8 flex items-center justify-between bg-white/50 backdrop-blur-md border-b border-slate-100 flex-shrink-0 z-30">
+      <header className="h-16 px-4 lg:px-8 flex items-center justify-between bg-white border-b border-brand-light/50 flex-shrink-0 z-30">
         <div className="flex items-center gap-3">
           <button
             onClick={toggleSidebar}
-            className="p-2 -ml-2 text-slate-500 hover:bg-slate-100 rounded-lg lg:hidden"
+            className="p-2 -ml-2 text-brand-text-sub hover:bg-brand-bg rounded-lg lg:hidden"
           >
             <Menu size={24} />
           </button>
           <div className="flex flex-col">
-            <h2 className="text-sm lg:text-base font-bold text-slate-800">
+            <h2 className="text-sm lg:text-base font-bold text-brand-text-title">
               {currentConversation?.title || (activeScope === 'public' ? '世界大厅' : '新建对话')}
             </h2>
             {activeScope === 'public' ? (
               <button onClick={() => setIsOnlineUsersOpen(true)} className="flex items-center gap-1.5 text-left">
-                <span className="w-1.5 h-1.5 bg-green-500 rounded-full shadow-[0_0_6px_rgba(34,197,94,0.4)]"></span>
-                <span className="text-[10px] text-slate-400 font-medium hover:text-slate-600 transition-colors">
+                <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full"></span>
+                <span className="text-[10px] text-brand-text-sub font-medium hover:text-brand-primary transition-colors">
                   {onlineCount} 人在线
                 </span>
-                <Users size={12} className="text-slate-300" />
+                <Users size={12} className="text-brand-text-sub/40" />
               </button>
             ) : (
-              <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-medium">
-                <Bot size={12} className="text-primary" />
-                只有你和 AI 可见
+              <div className="flex items-center gap-1.5 text-[10px] text-brand-text-sub font-medium">
+                <Bot size={12} className="text-brand-primary" />
+                私密 AI 空间
               </div>
             )}
           </div>
@@ -335,13 +353,15 @@ export const ChatArea = () => {
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 lg:px-8 py-6 space-y-1 custom-scrollbar">
         {activeScope === 'public' && (
-          <div className="mb-4 inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-500">
-            欢迎加入全局讨论。这是一个公开的交流空间，期待你的精彩发言
+          <div className="pt-4 pb-12 flex justify-center">
+            <span className="inline-flex items-center rounded-full bg-brand-bg px-4 py-1.5 text-[11px] text-brand-text-sub font-medium border border-brand-light/20">
+              方寸之间，惊蛰乍起。欢迎来到世界大厅
+            </span>
           </div>
         )}
 
         {decoratedMessages.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-sm text-slate-400">
+          <div className="h-full flex items-center justify-center text-sm text-brand-text-sub">
             {activeScope === 'public' ? '世界大厅里还没有消息，发一条试试看。' : '开始一段新的 AI 私聊吧'}
           </div>
         ) : (
@@ -363,34 +383,33 @@ export const ChatArea = () => {
       <div className="p-4 lg:p-8 pt-0">
         <div
           ref={emojiPanelRef}
-          className="bg-white border border-slate-100 rounded-2xl lg:rounded-3xl shadow-xl shadow-slate-200/50 flex flex-col overflow-visible focus-within:border-primary/30 transition-all"
+          className="bg-white border border-slate-200 rounded-2xl flex flex-col focus-within:ring-2 focus-within:ring-brand-primary/10 focus-within:border-brand-primary/20 focus-within:shadow-[0_0_15px_rgba(42,82,67,0.02)] transition-all duration-300"
         >
           <input ref={fileInputRef} type="file" className="hidden" onChange={handleAttachmentChange} />
 
           {pendingAttachment && (
-            <div className="px-4 lg:px-6 pt-4 lg:pt-5">
-              <div className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50 px-3 py-2">
+            <div className="px-4 lg:px-6 pt-4 rounded-t-2xl">
+              <div className="flex items-center gap-3 rounded-xl border border-brand-light bg-brand-bg px-3 py-2">
                 {pendingAttachment.kind === 'image' ? (
                   <img
-                    src={pendingAttachment.dataUrl}
+                    src={pendingAttachment.url || pendingAttachment.dataUrl}
                     alt={pendingAttachment.name}
-                    className="w-12 h-12 rounded-xl object-cover border border-slate-200"
+                    className="w-12 h-12 rounded-lg object-cover border border-brand-light"
                   />
                 ) : (
-                  <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-xs text-slate-500">
+                  <div className="w-12 h-12 rounded-lg bg-white border border-brand-light flex items-center justify-center text-xs text-brand-text-sub">
                     文件
                   </div>
                 )}
 
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-slate-700 truncate">{pendingAttachment.name}</div>
-                  <div className="text-xs text-slate-400">{formatAttachmentSize(pendingAttachment.size)}</div>
+                  <div className="text-sm font-medium text-brand-text-title truncate">{pendingAttachment.name}</div>
+                  <div className="text-xs text-brand-text-sub">{formatAttachmentSize(pendingAttachment.size)}</div>
                 </div>
 
                 <button
                   onClick={handleClearAttachment}
-                  className="p-2 text-slate-400 hover:text-slate-600 hover:bg-white rounded-xl transition-colors"
-                  title="移除附件"
+                  className="p-2 text-brand-text-sub hover:text-brand-text-title transition-colors"
                 >
                   ×
                 </button>
@@ -409,70 +428,65 @@ export const ChatArea = () => {
               }
             }}
             placeholder={activeScope === 'public'
-              ? '输入消息，或 @星灵 提问...'
-              : '向 AI 发送消息...'}
-            className="w-full px-4 lg:px-6 py-3 lg:py-4 resize-none bg-transparent outline-none text-[14px] lg:text-[15px] placeholder:text-slate-400 min-h-[60px] lg:min-h-[100px]"
+              ? '输入消息，或 @惊蛰 唤醒灵感...'
+              : '向惊蛰发送消息...'}
+            className={`w-full px-4 lg:px-6 py-4 resize-none bg-transparent outline-none text-[14.5px] leading-relaxed placeholder:text-brand-text-sub/50 min-h-[60px] lg:min-h-[100px] ${!pendingAttachment ? 'rounded-t-2xl' : ''}`}
             rows={2}
           />
 
-          {!isLoggedIn && guestAiHint && (
-            <div className="px-4 lg:px-6 pb-1 text-xs text-slate-400">
-              {guestAiUsage.remaining > 0
-                ? `游客试用中，今日还可与 AI 对话 ${guestAiUsage.remaining} 次。`
-                : '今日 AI 试用次数已用完，继续逛大厅或登录后再聊。'}
+          {!isLoggedIn && (
+            <div className="px-4 lg:px-6 pb-1 text-[11px] text-brand-text-sub">
+              游客可直接参与世界大厅；登录后可解锁私有会话、上传附件和更多 AI 次数。
             </div>
           )}
 
-            <div className="relative px-4 lg:px-6 py-2 lg:py-3 flex items-center justify-between border-t border-slate-50 bg-slate-50/30">
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={handlePickAttachment}
-                className="p-2 text-slate-400 hover:text-primary transition-colors hover:bg-white rounded-lg"
+          <div className="relative px-4 lg:px-6 py-2 flex items-center justify-between border-t border-brand-light/20 bg-brand-bg/10 rounded-b-2xl">
+            <div className="flex items-center gap-1">
+              <button
+                onClick={handlePickAttachment}
+                disabled={isUploadingAttachment}
+                className="p-2 text-brand-text-sub hover:text-brand-primary transition-colors hover:bg-white rounded-lg"
                 title="上传附件"
+              >
+                <Paperclip size={18} />
+              </button>
+              {activeScope === 'public' && (
+                <button
+                  onClick={handleTogglePublicAi}
+                  className={`p-2 transition-colors rounded-lg ${
+                    isPublicAiMode
+                      ? 'bg-brand-primary text-white'
+                      : 'text-brand-text-sub hover:text-brand-secondary hover:bg-white'
+                  }`}
+                  title={isPublicAiMode ? '关闭 AI 对话' : '呼出 AI 对话'}
                 >
-                  <Paperclip size={18} />
+                  <AtSign size={18} />
                 </button>
-                {activeScope === 'public' && (
-                  <button
-                    onClick={handleTogglePublicAi}
-                    className={`p-2 transition-colors rounded-lg ${
-                      isPublicAiMode
-                        ? 'bg-primary text-white shadow-sm'
-                        : 'text-slate-400 hover:text-primary hover:bg-white'
-                    }`}
-                    title={isPublicAiMode ? '关闭 AI 对话' : '呼出 AI 对话'}
-                  >
-                    <AtSign size={18} />
-                  </button>
-                )}
-                <div className="relative">
-                  <button
-                    onClick={() => setIsEmojiOpen((current) => !current)}
-                  className={`p-2 transition-colors rounded-lg ${isEmojiOpen ? 'bg-white text-primary shadow-sm' : 'text-slate-400 hover:text-primary hover:bg-white'}`}
+              )}
+              <div className="relative">
+                <button
+                  onClick={() => setIsEmojiOpen((current) => !current)}
+                  className={`p-2 transition-colors rounded-lg ${isEmojiOpen ? 'bg-white text-brand-primary' : 'text-brand-text-sub hover:text-brand-primary hover:bg-white'}`}
                   title="表情"
                 >
                   <Smile size={18} />
                 </button>
 
                 {isEmojiOpen && (
-                  <div className="absolute left-0 bottom-12 z-20 w-[320px] sm:w-[420px] rounded-[28px] border border-slate-100 bg-white shadow-2xl shadow-slate-200/80">
-                    <div className="px-4 pt-4 pb-4">
-                      <div className="text-xs font-semibold tracking-wide text-slate-400">所有表情</div>
-                      <div className="mt-3 max-h-72 overflow-y-auto custom-scrollbar pr-1">
-                        <div className="grid grid-cols-5 sm:grid-cols-8 gap-2">
-                          {ALL_EMOJIS.map((emoji) => (
-                            <button
-                              key={emoji}
-                              onClick={() => handleInsertEmoji(emoji)}
-                              className="h-11 rounded-2xl text-[24px] hover:bg-slate-50 transition-colors flex items-center justify-center"
-                            >
-                              {emoji}
-                            </button>
-                          ))}
-                        </div>
+                  <div className="absolute left-0 bottom-12 z-20 w-[320px] sm:w-[420px] rounded-3xl border border-slate-200 bg-white shadow-2xl">
+                    <div className="p-4">
+                      <div className="grid grid-cols-5 sm:grid-cols-8 gap-2">
+                        {ALL_EMOJIS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            onClick={() => handleInsertEmoji(emoji)}
+                            className="h-10 rounded-xl text-[22px] hover:bg-brand-bg transition-colors flex items-center justify-center"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
                       </div>
                     </div>
-                    <div className="absolute left-10 bottom-[-7px] h-4 w-4 rotate-45 border-r border-b border-slate-100 bg-white"></div>
                   </div>
                 )}
               </div>
@@ -480,14 +494,14 @@ export const ChatArea = () => {
 
             <button
               onClick={handleSend}
-              disabled={!inputValue.trim() && !pendingAttachment}
-              className={`w-9 h-9 lg:w-10 lg:h-10 rounded-full flex items-center justify-center transition-all ${
-                inputValue.trim() || pendingAttachment
-                  ? 'bg-primary text-white shadow-lg shadow-primary/30 hover:scale-105 active:scale-95'
-                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+              disabled={isUploadingAttachment || (!inputValue.trim() && !pendingAttachment)}
+              className={`p-2 transition-all ${
+                (inputValue.trim() || pendingAttachment) && !isUploadingAttachment
+                  ? 'text-brand-primary'
+                  : 'text-brand-text-sub cursor-not-allowed'
               }`}
             >
-              <Send className={`${inputValue.trim() || pendingAttachment ? 'w-4 h-4 lg:w-5 lg:h-5 translate-x-0.5' : 'w-4 h-4 lg:w-5 lg:h-5'}`} />
+              <Send size={20} />
             </button>
           </div>
         </div>

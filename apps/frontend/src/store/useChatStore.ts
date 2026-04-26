@@ -2,7 +2,12 @@ import { create } from 'zustand';
 import { Conversation, Message, OnlineUser } from '@shared/types/chat';
 import { GuestAiUsage, LoginPromptReason } from '@/lib/guestAccess';
 
+type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
+
 interface ChatState {
+  authStatus: AuthStatus;
+  accessToken: string;
+  userEmail: string;
   publicConversation: Conversation | null;
   privateConversations: Conversation[];
   messagesByConversation: Record<string, Message[]>;
@@ -40,6 +45,21 @@ interface ChatState {
   setIsAiTyping: (isTyping: boolean) => void;
   setSidebarOpen: (isOpen: boolean) => void;
   toggleSidebar: () => void;
+  setAuthLoading: () => void;
+  setAuthenticatedSession: (payload: {
+    accessToken: string;
+    userId: string;
+    userEmail: string;
+    displayName: string;
+    avatarUrl: string;
+    isInvisible: boolean;
+  }) => void;
+  setGuestIdentity: (payload: {
+    userId: string;
+    displayName: string;
+    avatarUrl?: string;
+  }) => void;
+  clearAuthenticatedSession: () => void;
   setAuthState: (isLoggedIn: boolean) => void;
   setGuestAiUsage: (usage: GuestAiUsage) => void;
   openLoginPrompt: (reason: LoginPromptReason) => void;
@@ -82,7 +102,7 @@ function getDefaultPublicConversation(): Conversation {
     id: 'public-lobby',
     title: '世界大厅',
     scope: 'public',
-    description: '随时加入正在发生的热烈讨论。',
+    description: '方寸之间，惊蛰乍起',
     timestamp: Date.now(),
     onlineCount: 0,
     isDefault: true,
@@ -90,6 +110,9 @@ function getDefaultPublicConversation(): Conversation {
 }
 
 export const useChatStore = create<ChatState>((set) => ({
+  authStatus: 'loading',
+  accessToken: '',
+  userEmail: '',
   publicConversation: getDefaultPublicConversation(),
   privateConversations: [],
   messagesByConversation: {},
@@ -287,6 +310,45 @@ export const useChatStore = create<ChatState>((set) => ({
   setIsAiTyping: (isTyping) => set({ isAiTyping: isTyping }),
   setSidebarOpen: (isOpen) => set({ isSidebarOpen: isOpen }),
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
+  setAuthLoading: () => set({ authStatus: 'loading' }),
+  setAuthenticatedSession: ({ accessToken, userId, userEmail, displayName, avatarUrl, isInvisible }) =>
+    set({
+      authStatus: 'authenticated',
+      accessToken,
+      userEmail,
+      isLoggedIn: true,
+      myId: userId,
+      myName: displayName,
+      myAvatar: avatarUrl,
+      isInvisible,
+    }),
+  setGuestIdentity: ({ userId, displayName, avatarUrl }) =>
+    set({
+      myId: userId,
+      myName: displayName,
+      myAvatar: avatarUrl || '',
+      isInvisible: false,
+      isLoggedIn: false,
+    }),
+  clearAuthenticatedSession: () =>
+    set({
+      authStatus: 'unauthenticated',
+      accessToken: '',
+      userEmail: '',
+      isLoggedIn: false,
+      myId: '',
+      myName: '',
+      myAvatar: '',
+      isInvisible: false,
+      isConnected: false,
+      onlineCount: 0,
+      onlineUsers: [],
+      privateConversations: [],
+      messagesByConversation: {},
+      activeConversationId: 'public-lobby',
+      activeScope: 'public',
+      loginPromptReason: null,
+    }),
   setAuthState: (isLoggedIn) => set({ isLoggedIn }),
   setGuestAiUsage: (guestAiUsage) => set({ guestAiUsage }),
   openLoginPrompt: (loginPromptReason) => set({ loginPromptReason }),

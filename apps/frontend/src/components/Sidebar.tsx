@@ -2,9 +2,10 @@
 
 import Link from 'next/link';
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, User, X, Camera, PencilLine, Plus, Globe2, EyeOff, Trash2, ChevronDown, LogIn } from 'lucide-react';
+import { Sparkles, User, X, Camera, PencilLine, Plus, Globe2, EyeOff, Trash2, ChevronDown, LogIn, LogOut, MessageSquare } from 'lucide-react';
 import { useChatStore } from '@/store/useChatStore';
 import { clearPrivateConversations, createPrivateConversation, deletePrivateConversation, fetchConversationDetail } from '@/lib/backend';
+import { signOutFromSupabase, uploadUserAsset } from '@/lib/auth';
 import { Conversation } from '@shared/types/chat';
 
 const MAX_AVATAR_SIZE = 1024 * 1024;
@@ -32,6 +33,26 @@ function Avatar({
     </div>
   );
 }
+
+const MountainLogo = () => (
+  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-5 h-5">
+    {/* 三座山峰 - 几何化三角形 */}
+    <path d="M12 4L19 18H5L12 4Z" fill="white" fillOpacity="0.9" /> {/* 主峰 */}
+    <path d="M7 10L13 20H1L7 10Z" fill="white" fillOpacity="0.5" /> {/* 左峰 */}
+    <path d="M17 10L23 20H11L17 10Z" fill="white" fillOpacity="0.5" /> {/* 右峰 */}
+    
+    {/* 斜月负空间 - 通过切减路径实现 */}
+    <path 
+      d="M10 16.5C10 16.5 11.5 15.5 13.5 15.5C15.5 15.5 17 16.5 17 16.5C16 17.5 14.5 18 13.5 18C12.5 18 11 17.5 10 16.5Z" 
+      fill="#2A5243" 
+    />
+
+    {/* 三星 - 发光的星点 */}
+    <circle cx="12" cy="3.5" r="0.8" fill="white" className="animate-pulse" />
+    <circle cx="8" cy="11" r="0.6" fill="white" />
+    <circle cx="16" cy="11" r="0.6" fill="white" />
+  </svg>
+);
 
 export const Sidebar = () => {
   const [loadingConversationId, setLoadingConversationId] = useState<string | null>(null);
@@ -106,6 +127,11 @@ export const Sidebar = () => {
   };
 
   const handleCreateConversation = async () => {
+    if (!isLoggedIn) {
+      openLoginPrompt('quota');
+      return;
+    }
+
     try {
       const created = await createPrivateConversation();
       addPrivateConversation(created.conversation);
@@ -119,6 +145,11 @@ export const Sidebar = () => {
   };
 
   const handleClearPrivateChats = async () => {
+    if (!isLoggedIn) {
+      openLoginPrompt('quota');
+      return;
+    }
+
     const shouldClear = window.confirm('确定清空所有私人 AI 会话吗？');
     if (!shouldClear) return;
 
@@ -133,6 +164,11 @@ export const Sidebar = () => {
   };
 
   const handleDeleteConversation = async (conversationId: string) => {
+    if (!isLoggedIn) {
+      openLoginPrompt('quota');
+      return;
+    }
+
     const shouldDelete = window.confirm('确定删除这条私聊会话吗？');
     if (!shouldDelete) return;
 
@@ -145,7 +181,7 @@ export const Sidebar = () => {
     }
   };
 
-  const handleAvatarFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
@@ -161,9 +197,14 @@ export const Sidebar = () => {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => setDraftAvatar(String(reader.result || ''));
-    reader.readAsDataURL(file);
+    try {
+      const uploaded = await uploadUserAsset(file, 'avatars');
+      setDraftAvatar(uploaded.url);
+    } catch (error) {
+      console.error('Failed to upload avatar:', error);
+      window.alert('头像上传失败，请稍后重试。');
+      event.target.value = '';
+    }
   };
 
   const handleSaveProfile = () => {
@@ -182,11 +223,22 @@ export const Sidebar = () => {
   };
 
   const toggleInvisibleMode = () => {
+    if (!isLoggedIn) {
+      openLoginPrompt('profile');
+      setIsProfileMenuOpen(false);
+      return;
+    }
+
     window.dispatchEvent(new CustomEvent('chat-update-visibility', {
       detail: {
         isInvisible: !isInvisible,
       },
     }));
+    setIsProfileMenuOpen(false);
+  };
+
+  const handleSignOut = async () => {
+    await signOutFromSupabase();
     setIsProfileMenuOpen(false);
   };
 
@@ -262,21 +314,21 @@ export const Sidebar = () => {
 
       <aside
         className={`
-          fixed inset-y-0 left-0 z-50 w-72 bg-white border-r border-slate-100 flex flex-col flex-shrink-0 transition-transform duration-300 ease-in-out
+          fixed inset-y-0 left-0 z-50 w-72 bg-brand-bg flex flex-col flex-shrink-0 transition-transform duration-300 ease-in-out
           lg:translate-x-0 lg:static lg:z-auto
           ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}
         `}
       >
         <div className="p-6 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-              <Sparkles className="text-white w-5 h-5" />
+            <div className="w-8 h-8 bg-brand-primary rounded-lg flex items-center justify-center">
+              <MountainLogo />
             </div>
-            <h1 className="text-lg font-bold text-slate-800">AI 空间</h1>
+            <h1 className="text-lg font-bold text-brand-text-title">方寸山</h1>
           </div>
           <button
             onClick={() => setSidebarOpen(false)}
-            className="p-2 hover:bg-slate-100 rounded-lg transition-colors text-slate-400 lg:hidden"
+            className="p-2 hover:bg-brand-light/50 rounded-lg transition-colors text-brand-text-sub lg:hidden"
           >
             <X size={20} />
           </button>
@@ -285,16 +337,16 @@ export const Sidebar = () => {
         <div className="px-4 pb-2">
           <button
             onClick={handleCreateConversation}
-            className="w-full rounded-2xl bg-primary px-4 py-3 text-sm font-medium text-white shadow-lg shadow-primary/20 hover:bg-primary-dark transition-colors flex items-center justify-center gap-2"
+            className="w-full rounded-xl bg-brand-primary px-4 py-3 text-sm font-medium text-white hover:bg-brand-secondary transition-colors flex items-center justify-center gap-2"
           >
             <Plus size={16} />
             新建对话
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-2 space-y-6">
+        <div className="flex-1 overflow-y-auto px-4 py-2 space-y-3">
           <div>
-            <h2 className="px-2 text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">公共区域</h2>
+            <h2 className="px-2 text-xs font-semibold text-brand-text-sub uppercase tracking-wider mb-2">公共区域</h2>
             <button
               onClick={() => handleSelectConversation(publicConversation || {
                 id: 'public-lobby',
@@ -304,36 +356,41 @@ export const Sidebar = () => {
               })}
               className={`w-full rounded-2xl p-4 text-left transition-all ${
                 activeScope === 'public'
-                  ? 'bg-primary-50 text-primary'
-                  : 'hover:bg-slate-50 text-slate-700'
+                  ? 'bg-brand-light text-brand-text-title'
+                  : 'hover:bg-white/50 text-brand-text-body'
               }`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 font-semibold">
-                    <Globe2 size={16} className={activeScope === 'public' ? 'text-primary' : 'text-slate-400'} />
+                    <Globe2 size={16} className={activeScope === 'public' ? 'text-brand-primary' : 'text-brand-text-sub'} />
                     <span className="truncate">{publicConversation?.title || '世界大厅'}</span>
                   </div>
-                  <div className="mt-2 text-xs opacity-70">{publicConversation?.description || '随全站用户的公共交流空间'}</div>
+                  <div className="mt-2 text-xs opacity-70">{publicConversation?.description || '方寸之间，惊蛰乍起'}</div>
                 </div>
-                <span className="shrink-0 text-[10px] opacity-60">🟢 {publicConversation?.onlineCount ?? 0}人在线</span>
+                <span className="shrink-0 text-[10px] opacity-60">🟢 {publicConversation?.onlineCount ?? 0}</span>
               </div>
             </button>
           </div>
 
-          <div className="pt-1 border-t border-slate-100">
-            <h2 className="px-2 pt-4 text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">我的 AI 会话</h2>
+          <div className="pt-1 border-t border-brand-light/30">
+            <h2 className="px-2 pt-2 text-xs font-semibold text-brand-text-sub uppercase tracking-wider mb-2">我的 AI 会话</h2>
             <div className="space-y-1">
               {privateConversations.length === 0 ? (
-                <div className="px-3 py-4 text-sm text-slate-400">暂无私人会话</div>
+                <div className="flex flex-col items-center justify-center py-10 px-4 text-center">
+                  <div className="w-12 h-12 rounded-2xl bg-brand-light/30 flex items-center justify-center mb-3">
+                    <MessageSquare className="text-brand-text-sub/20" size={24} />
+                  </div>
+                  <p className="text-xs text-brand-text-sub/60">暂无私人会话</p>
+                </div>
               ) : (
                 privateConversations.map((conversation) => (
                   <div
                     key={conversation.id}
                     className={`w-full flex items-start gap-2 p-3 rounded-2xl transition-all ${
                       activeScope === 'private' && activeConversationId === conversation.id
-                        ? 'bg-primary-50 text-primary'
-                        : 'hover:bg-slate-50 text-slate-600'
+                        ? 'bg-brand-light text-brand-text-title'
+                        : 'hover:bg-white/50 text-brand-text-body'
                     } ${loadingConversationId === conversation.id ? 'opacity-60' : ''}`}
                   >
                     <button
@@ -356,7 +413,7 @@ export const Sidebar = () => {
                         event.stopPropagation();
                         handleDeleteConversation(conversation.id);
                       }}
-                      className="mt-0.5 p-1.5 rounded-lg text-slate-300 hover:text-rose-500 hover:bg-white transition-colors"
+                      className="mt-0.5 p-1.5 rounded-lg text-brand-text-sub/40 hover:text-rose-500 hover:bg-white transition-colors"
                       title="删除私聊"
                     >
                       <Trash2 size={14} />
@@ -368,35 +425,35 @@ export const Sidebar = () => {
           </div>
         </div>
 
-        <div className="p-4 border-t border-slate-50">
+        <div className="p-4 border-t border-brand-light/30">
           {!isLoggedIn && (
             <Link
               href="/login"
-              className="mb-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-primary/15 bg-primary-50 px-4 py-3 text-sm font-medium text-primary transition-colors hover:bg-primary-100"
+              className="mb-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-brand-primary/10 bg-brand-light/50 px-4 py-3 text-sm font-medium text-brand-primary transition-colors hover:bg-brand-light"
             >
               <LogIn size={16} />
-              去登录，解锁更多 AI 权益
+              去登录，开启更多灵感时刻
             </Link>
           )}
           <div className="relative" ref={menuRef}>
-            <div className="p-3 bg-slate-50/50 rounded-2xl flex items-center justify-between group hover:bg-slate-50 transition-all">
+            <div className="p-3 bg-white/50 rounded-2xl flex items-center justify-between group hover:bg-white transition-all">
               <button onClick={openProfileEditor} className="flex items-center gap-3 text-left min-w-0">
                 <div className="relative shrink-0">
                   <Avatar src={myAvatar} name={myName || '用户头像'} />
                   {isConnected && !isInvisible && (
-                    <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-green-500 border-2 border-white rounded-full"></div>
+                    <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-500 border-2 border-brand-bg rounded-full"></div>
                   )}
                 </div>
                 <div className="flex flex-col min-w-0">
-                  <span className="text-sm font-semibold text-slate-800 truncate max-w-[110px]">{myName || '张三'}</span>
-                  <span className={`text-[10px] font-medium ${!isLoggedIn ? 'text-amber-500' : isInvisible ? 'text-slate-400' : 'text-green-500'}`}>
+                  <span className="text-sm font-semibold text-brand-text-title truncate max-w-[110px]">{myName || '游客'}</span>
+                  <span className={`text-[10px] font-medium ${!isLoggedIn ? 'text-amber-600' : isInvisible ? 'text-brand-text-sub' : 'text-emerald-600'}`}>
                     {!isLoggedIn ? '游客模式' : isInvisible ? '大厅隐身中' : '在线'}
                   </span>
                 </div>
               </button>
               <button
                 onClick={() => setIsProfileMenuOpen((current) => !current)}
-                className="p-2 text-slate-400 hover:text-slate-600 transition-colors rounded-xl hover:bg-white"
+                className="p-2 text-brand-text-sub hover:text-brand-text-title transition-colors rounded-xl hover:bg-white"
                 title="更多设置"
               >
                 <ChevronDown size={16} />
@@ -428,6 +485,13 @@ export const Sidebar = () => {
                 >
                   <Trash2 size={15} />
                   清空私聊记录
+                </button>
+                <button
+                  onClick={handleSignOut}
+                  className="w-full rounded-xl px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                >
+                  <LogOut size={15} />
+                  退出登录
                 </button>
               </div>
             )}

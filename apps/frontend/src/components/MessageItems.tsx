@@ -19,7 +19,7 @@ function AttachmentContent({ message }: { message: Message }) {
   if (message.attachment.kind === 'image') {
     return (
       <img
-        src={message.attachment.dataUrl}
+        src={message.attachment.url || message.attachment.dataUrl}
         alt={message.attachment.name}
         className="max-w-full max-h-72 rounded-2xl object-cover border border-black/5 mb-3"
       />
@@ -27,9 +27,14 @@ function AttachmentContent({ message }: { message: Message }) {
   }
 
   return (
-    <div className="mb-3 px-3 py-2 rounded-xl bg-black/5 text-sm">
+    <a
+      href={message.attachment.url || message.attachment.dataUrl}
+      target="_blank"
+      rel="noreferrer"
+      className="mb-3 block rounded-xl bg-black/5 px-3 py-2 text-sm hover:bg-black/10"
+    >
       {message.attachment.name}
-    </div>
+    </a>
   );
 }
 
@@ -47,14 +52,14 @@ function SenderAvatar({
       <img
         src={message.senderAvatar}
         alt={message.senderName}
-        className="w-8 h-8 rounded-xl object-cover border border-slate-200"
+        className="w-8 h-8 rounded-xl object-cover border border-brand-light"
       />
     );
   }
 
   return (
     <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-      isAI ? 'bg-primary-100 text-primary' : isMine ? 'bg-primary text-white' : 'bg-slate-200 text-slate-600'
+      isAI ? 'bg-brand-light text-brand-primary' : isMine ? 'bg-brand-primary text-white' : 'bg-brand-light text-brand-text-sub'
     }`}>
       {isAI ? <Sparkles size={16} /> : <User size={16} />}
     </div>
@@ -71,12 +76,11 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const isAI = message.senderType === 'ai';
-  const displayName = isAI ? '星灵 [AI]' : isMine ? '你' : message.senderName;
-
+  
   if (message.senderType === 'system') {
     return (
       <div className="flex justify-center my-4">
-        <span className="text-[11px] text-slate-400 bg-slate-100/70 px-3 py-1 rounded-full">
+        <span className="text-[11px] text-brand-text-sub bg-brand-bg px-3 py-1 rounded-full">
           {message.content}
         </span>
       </div>
@@ -103,21 +107,30 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         <div className={`flex items-center gap-2 mb-2 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
           <SenderAvatar message={message} isAI={isAI} isMine={isMine} />
           <div className={`flex items-baseline gap-2 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
-            <span className="text-sm font-semibold text-slate-700">{displayName}</span>
-            <span className="text-[10px] text-slate-400">{formatTime(message.timestamp)}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-sm font-semibold text-brand-text-title">
+                {isAI ? '惊蛰' : isMine ? '你' : message.senderName}
+              </span>
+              {isAI && (
+                <span className="bg-brand-light text-brand-primary px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold leading-none">
+                  AI
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] text-brand-text-sub">{formatTime(message.timestamp)}</span>
           </div>
         </div>
       )}
 
       <div className={`relative max-w-[80%] ${isMine ? 'mr-10' : 'ml-10'}`}>
-        <div className={`px-4 py-3 rounded-2xl text-[14.5px] leading-relaxed shadow-sm transition-all ${
+        <div className={`px-4 py-3 rounded-2xl text-[14.5px] leading-[1.6] transition-all ${
           isMine
-            ? 'bg-primary text-white rounded-tr-none'
-            : 'bg-white text-slate-800 border border-slate-100 rounded-tl-none'
+            ? 'bg-brand-bubble-user text-white rounded-tr-none'
+            : 'bg-brand-bubble-ai text-brand-text-body rounded-tl-none'
         }`}>
           <AttachmentContent message={message} />
           {message.content && <div className="whitespace-pre-wrap break-words">{message.content}</div>}
-          {!message.content && !message.attachment && <div className="text-slate-400">暂无内容</div>}
+          {!message.content && !message.attachment && <div className="text-brand-text-sub">暂无内容</div>}
         </div>
 
         {isAI && !message.isStreaming && (
@@ -125,7 +138,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             <button
               title="复制"
               onClick={handleCopy}
-              className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors"
+              className="p-1.5 hover:bg-brand-light rounded-lg text-brand-text-sub transition-colors"
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
             </button>
@@ -133,7 +146,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
               <button
                 title="重新生成"
                 onClick={() => onRegenerate(message.id)}
-                className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors"
+                className="p-1.5 hover:bg-brand-light rounded-lg text-brand-text-sub transition-colors"
               >
                 <RotateCcw size={14} />
               </button>
@@ -148,14 +161,17 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 export const TypingIndicator = () => (
   <div className="flex flex-col items-start mb-6 ml-10 animate-in fade-in duration-300">
     <div className="flex items-center gap-2 mb-2">
-      <span className="text-sm font-semibold text-slate-700">星灵 [AI]</span>
-      <span className="text-[10px] text-slate-400 italic">正在输入...</span>
+      <div className="flex items-center gap-1.5">
+        <span className="text-sm font-semibold text-brand-text-title">惊蛰</span>
+        <span className="bg-brand-light text-brand-primary px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold leading-none">AI</span>
+      </div>
+      <span className="text-[10px] text-brand-text-sub italic">正在输入...</span>
     </div>
-    <div className="px-4 py-3 bg-white border border-slate-100 rounded-2xl rounded-tl-none shadow-sm">
+    <div className="px-4 py-3 bg-brand-bubble-ai rounded-2xl rounded-tl-none">
       <div className="flex gap-1.5">
-        <div className="w-2 h-2 bg-slate-200 rounded-full animate-bounce [animation-delay:-0.3s]"></div>
-        <div className="w-2 h-2 bg-slate-200 rounded-full animate-bounce [animation-delay:-0.15s]"></div>
-        <div className="w-2 h-2 bg-slate-200 rounded-full animate-bounce"></div>
+        <div className="w-2 h-2 bg-brand-primary/20 rounded-full animate-bounce [animation-delay:-0.3s]"></div>
+        <div className="w-2 h-2 bg-brand-primary/20 rounded-full animate-bounce [animation-delay:-0.15s]"></div>
+        <div className="w-2 h-2 bg-brand-primary/20 rounded-full animate-bounce"></div>
       </div>
     </div>
   </div>

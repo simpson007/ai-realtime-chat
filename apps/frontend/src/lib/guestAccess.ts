@@ -2,6 +2,7 @@ export const GUEST_DAILY_AI_LIMIT = 5;
 
 const GUEST_AI_QUOTA_STORAGE_KEY = 'chat-guest-ai-quota';
 const USER_LOGIN_STATE_STORAGE_KEY = 'chat-user-logged-in';
+const GUEST_PROFILE_STORAGE_KEY = 'chat-guest-profile';
 
 export type LoginPromptReason = 'quota' | 'profile';
 
@@ -10,6 +11,12 @@ export interface GuestAiUsage {
   used: number;
   remaining: number;
   limit: number;
+}
+
+export interface GuestProfile {
+  id: string;
+  name: string;
+  avatar: string;
 }
 
 function getLocalDayKey(date = new Date()) {
@@ -38,6 +45,52 @@ export function isLoggedIn() {
 export function setLoggedInState(next: boolean) {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(USER_LOGIN_STATE_STORAGE_KEY, String(next));
+}
+
+function createGuestProfile(): GuestProfile {
+  const suffix = Math.floor(1000 + Math.random() * 9000);
+  const id =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `guest:${crypto.randomUUID()}`
+      : `guest:${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+
+  return {
+    id,
+    name: `游客${suffix}`,
+    avatar: '',
+  };
+}
+
+export function getGuestProfile() {
+  if (typeof window === 'undefined') {
+    return createGuestProfile();
+  }
+
+  const raw = window.localStorage.getItem(GUEST_PROFILE_STORAGE_KEY);
+  if (!raw) {
+    const created = createGuestProfile();
+    window.localStorage.setItem(GUEST_PROFILE_STORAGE_KEY, JSON.stringify(created));
+    return created;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<GuestProfile>;
+    if (!parsed.id || !parsed.name) {
+      const created = createGuestProfile();
+      window.localStorage.setItem(GUEST_PROFILE_STORAGE_KEY, JSON.stringify(created));
+      return created;
+    }
+
+    return {
+      id: parsed.id,
+      name: parsed.name,
+      avatar: parsed.avatar || '',
+    };
+  } catch {
+    const created = createGuestProfile();
+    window.localStorage.setItem(GUEST_PROFILE_STORAGE_KEY, JSON.stringify(created));
+    return created;
+  }
 }
 
 export function getGuestAiUsage() {

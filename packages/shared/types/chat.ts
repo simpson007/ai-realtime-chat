@@ -1,7 +1,10 @@
 export interface Attachment {
   kind: 'image' | 'file';
   name: string;
-  dataUrl: string;
+  url?: string;
+  dataUrl?: string;
+  storagePath?: string;
+  mimeType?: string;
   size: number;
 }
 

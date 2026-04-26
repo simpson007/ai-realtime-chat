@@ -6,12 +6,12 @@ import { useChatStore } from '@/store/useChatStore';
 
 const PROMPT_COPY = {
   quota: {
-    title: '今日体验次数已达上限',
-    description: '登录即可获得更多 AI 对话额度。',
+    title: '需要登录后继续使用',
+    description: '世界大厅仍可游客参与，但私有会话、附件上传和更多 AI 次数需要登录后解锁。',
   },
   profile: {
-    title: '游客模式暂不支持编辑资料',
-    description: '登录后即可修改用户名和头像，打造你的专属身份。',
+    title: '请先登录再编辑资料',
+    description: '登录后即可修改用户名和头像，并把你的身份同步到多台设备。',
   },
 } as const;
 
@@ -46,9 +46,9 @@ export function GuestPromptModal() {
           <div className="rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3 text-sm text-slate-500">
             <div className="flex items-center gap-2 font-medium text-slate-700">
               <Sparkles size={15} className="text-primary" />
-              游客仍可继续在世界大厅围观和发言
+              账号登录后自动同步
             </div>
-            <p className="mt-1 leading-6">无须登录也能继续参与公共讨论。</p>
+            <p className="mt-1 leading-6">会话、资料、附件和权限会直接绑定到你的账号身份。</p>
           </div>
 
           <div className="mt-4 flex gap-3">
@@ -65,7 +65,7 @@ export function GuestPromptModal() {
               onClick={closeLoginPrompt}
               className="flex-1 rounded-2xl border border-slate-200 px-4 py-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50"
             >
-              继续逛大厅
+              稍后再说
             </button>
           </div>
         </div>

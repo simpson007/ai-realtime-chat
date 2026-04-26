@@ -6,17 +6,18 @@
 2. 后端 `CORS`、`trust proxy`、`JSON_LIMIT`、Socket 缓冲大小都改成了可配置。
 3. 前端不再写死 `localhost:3001`，支持反向代理后的同源部署。
 4. Docker 部署默认通过 `nginx -> frontend/backend` 的方式收口，只暴露一个公网端口。
-5. 数据库路径支持 `DB_PATH`，可用 Docker volume 持久化。
+5. 聊天、会话、用户资料、AI 配置都已切到 Supabase，可脱离单机 SQLite 持久化。
+6. 登录态改为 Supabase Auth，头像和附件改为 Supabase Storage。
 
 ## 仍需重点关注的安全点
 
-1. 当前聊天室仍然是匿名用户模式。
-说明：任何能访问站点的人都可以发消息、改昵称、上传文件并触发 AI。
-建议：如果要对公网开放，下一步加登录、限流、验证码或邀请码。
+1. `SUPABASE_SECRET_KEY` 只允许放在后端环境变量中。
+说明：它具备绕过 RLS 的能力，泄露后风险高于普通 API Key。
+建议：前端只放 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`，并确保部署平台不会把 secret key 暴露给浏览器。
 
-2. AI 服务密钥仍存储在 SQLite 中。
-说明：虽然前端展示时做了掩码，但数据库本身是明文存储。
-建议：保护服务器、Docker volume 与备份；更高要求场景可迁移到专门的密钥管理方案。
+2. AI 服务密钥现在保存在 Supabase 表中。
+说明：前端展示时依然做了掩码，但数据库中仍是明文。
+建议：限制后台管理权限、保护 Supabase 项目访问权限，并开启定期轮换。
 
 3. 管理页现在依赖 `ADMIN_TOKEN`。
 说明：这已经比裸开放安全很多，但仍建议把 `/admin` 放在 HTTPS 后，并只让内部人员掌握口令。
@@ -26,8 +27,31 @@
 说明：恶意请求可能导致模型费用上涨或服务被刷。
 建议：后续增加 IP/用户级限流和调用配额。
 
-5. 上传内容目前主要靠前端和 Socket 大小限制控制。
-说明：已经比之前收紧了，但如果未来支持更大附件，建议改为对象存储，不要继续走 SQLite/Data URL。
+5. 对象存储目前采用 Supabase public bucket 直链访问。
+说明：这样接入最简单，但对象 URL 可被持有链接的人访问。
+建议：如果未来要放更敏感的文件，再改成私有 bucket + 签名 URL。
+
+## Supabase 初始化
+
+1. 在 Supabase 控制台创建项目，并拿到以下值：
+`SUPABASE_URL`
+`SUPABASE_SECRET_KEY`
+`NEXT_PUBLIC_SUPABASE_URL`
+`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
+
+2. 打开 SQL Editor，执行仓库里的 [supabase/schema.sql](/Users/yushenjian/Desktop/yusj-Project/聊天室/supabase/schema.sql)。
+
+3. 确认已经创建：
+`profiles`
+`conversations`
+`messages`
+`app_settings`
+`ai_services`
+`ai_models`
+`chat-assets` bucket
+
+4. 如需首个管理员账号，可先注册一个普通账号，再在 Supabase SQL Editor 手动执行：
+`update public.profiles set role = 'admin' where email = 'you@example.com';`
 
 ## 推荐部署方式
 
@@ -36,6 +60,10 @@
 
 2. 填写至少这几个值：
 `CORS_ORIGIN`
+`SUPABASE_URL`
+`SUPABASE_SECRET_KEY`
+`NEXT_PUBLIC_SUPABASE_URL`
+`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
 `ADMIN_TOKEN`
 `OPENAI_API_KEY`（如果需要默认 OpenAI 配置）
 
@@ -53,6 +81,5 @@
 
 1. 给 `nginx` 前面再加 HTTPS 终止层，例如云负载均衡、Caddy、Traefik 或 Nginx TLS。
 2. 服务器安全组只开放 80/443，不要直接暴露后端 3001。
-3. 定期备份 Docker volume 中的 `chat.db`。
-4. 监控磁盘占用，因为附件和聊天记录都在数据库里。
-
+3. 使用 Supabase 自带备份/Point-in-Time Recovery 或定期导出关键表。
+4. 监控 Supabase Storage、数据库行数和 AI 请求量，防止免费额度被打满。

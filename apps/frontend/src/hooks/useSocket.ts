@@ -1,15 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { useChatStore } from '@/store/useChatStore';
-import { getSocketServerUrl } from '@/lib/backend';
-import { getGuestAiUsage, isLoggedIn } from '@/lib/guestAccess';
 import { Message, OnlineUser } from '@shared/types/chat';
-
-const USERNAME_STORAGE_KEY = 'chat-persistent-username';
-const USER_ID_STORAGE_KEY = 'chat-persistent-user-id';
-const USER_AVATAR_STORAGE_KEY = 'chat-persistent-user-avatar';
-const USER_INVISIBLE_STORAGE_KEY = 'chat-invisible-mode';
-const MAX_USERNAME_LENGTH = 20;
+import { getSocketServerUrl } from '@/lib/backend';
+import { useChatStore } from '@/store/useChatStore';
 
 interface ProfileUpdatedPayload {
   senderId: string;
@@ -32,59 +25,20 @@ interface UpdateVisibilityPayload {
   isInvisible: boolean;
 }
 
-function createStableId() {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
-    return crypto.randomUUID();
-  }
-  return `user-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function getPersistentUserId() {
-  if (typeof window === 'undefined') return '';
-
-  const existing = window.localStorage.getItem(USER_ID_STORAGE_KEY);
-  if (existing) return existing;
-
-  const next = createStableId();
-  window.localStorage.setItem(USER_ID_STORAGE_KEY, next);
-  return next;
-}
-
-function generatePersistentUserName(userId: string) {
-  return `User_${userId.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
-}
-
-function getPersistentUserName() {
-  if (typeof window === 'undefined') return '';
-
-  const existing = window.localStorage.getItem(USERNAME_STORAGE_KEY);
-  if (existing) return existing;
-
-  const next = generatePersistentUserName(getPersistentUserId());
-  window.localStorage.setItem(USERNAME_STORAGE_KEY, next);
-  return next;
-}
-
-function normalizeUserName(name: string) {
-  return name.trim().slice(0, MAX_USERNAME_LENGTH);
-}
-
-function getPersistentUserAvatar() {
-  if (typeof window === 'undefined') return '';
-  return window.localStorage.getItem(USER_AVATAR_STORAGE_KEY) || '';
-}
-
-function getPersistentInvisibleMode() {
-  if (typeof window === 'undefined') return false;
-  return window.localStorage.getItem(USER_INVISIBLE_STORAGE_KEY) === 'true';
-}
-
 export const useSocket = () => {
   const socketRef = useRef<Socket | null>(null);
   const myIdRef = useRef('');
   const myNameRef = useRef('');
   const myAvatarRef = useRef('');
   const isInvisibleRef = useRef(false);
+
+  const accessToken = useChatStore((state) => state.accessToken);
+  const authStatus = useChatStore((state) => state.authStatus);
+  const myId = useChatStore((state) => state.myId);
+  const myName = useChatStore((state) => state.myName);
+  const myAvatar = useChatStore((state) => state.myAvatar);
+  const isInvisible = useChatStore((state) => state.isInvisible);
+
   const {
     addMessage,
     updateMessage,
@@ -97,36 +51,40 @@ export const useSocket = () => {
     setOnlineCount,
     setOnlineUsers,
     setIsAiTyping,
-    setAuthState,
-    setGuestAiUsage,
   } = useChatStore();
 
   useEffect(() => {
-    const persistentId = getPersistentUserId();
-    const persistentName = getPersistentUserName();
-    const persistentAvatar = getPersistentUserAvatar();
-    const persistentInvisible = getPersistentInvisibleMode();
+    myIdRef.current = myId;
+    myNameRef.current = myName;
+    myAvatarRef.current = myAvatar;
+    isInvisibleRef.current = isInvisible;
+  }, [isInvisible, myAvatar, myId, myName]);
 
-    myIdRef.current = persistentId;
-    myNameRef.current = persistentName;
-    myAvatarRef.current = persistentAvatar;
-    isInvisibleRef.current = persistentInvisible;
-
-    setMyId(persistentId);
-    setMyName(persistentName);
-    setMyAvatar(persistentAvatar);
-    setInvisibleMode(persistentInvisible);
-    setAuthState(isLoggedIn());
-    setGuestAiUsage(getGuestAiUsage());
+  useEffect(() => {
+    if (authStatus === 'loading' || !myId) {
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      setConnected(false);
+      setOnlineUsers([]);
+      setOnlineCount(0);
+      return;
+    }
 
     const socket = io(getSocketServerUrl(), {
       path: '/socket.io',
+      auth: {
+        ...(accessToken ? { token: accessToken } : {}),
+        guestId: myId,
+        guestName: myName || '游客',
+        guestAvatar: myAvatar || '',
+      },
     });
     socketRef.current = socket;
 
     const emitProfile = () => {
       socket.emit('client_update_profile', {
-        senderId: myIdRef.current,
         senderName: myNameRef.current,
         senderAvatar: myAvatarRef.current,
         isInvisible: isInvisibleRef.current,
@@ -135,13 +93,19 @@ export const useSocket = () => {
 
     socket.on('connect', () => {
       setConnected(true);
-      emitProfile();
+      if (authStatus === 'authenticated') {
+        emitProfile();
+      }
     });
 
     socket.on('disconnect', () => {
       setConnected(false);
       setOnlineUsers([]);
       setOnlineCount(0);
+    });
+
+    socket.on('connect_error', () => {
+      setConnected(false);
     });
 
     socket.on('server_broadcast_message', (message: Message) => {
@@ -199,7 +163,7 @@ export const useSocket = () => {
           conversationId: data.conversationId,
           conversationScope: 'private',
           senderType: 'ai',
-          senderName: '星灵 [AI]',
+          senderName: '惊蛰 [AI]',
           senderAvatar: '',
           content: data.chunk,
           timestamp: Date.now(),
@@ -210,13 +174,8 @@ export const useSocket = () => {
 
     const handleProfileUpdate = (event: Event) => {
       const customEvent = event as CustomEvent<UpdateMyProfilePayload>;
-      const normalized = normalizeUserName(customEvent.detail?.name || '');
-      if (!normalized || typeof window === 'undefined') return;
-
-      window.localStorage.setItem(USERNAME_STORAGE_KEY, normalized);
-      if (customEvent.detail?.avatar !== undefined) {
-        window.localStorage.setItem(USER_AVATAR_STORAGE_KEY, customEvent.detail.avatar);
-      }
+      const normalized = customEvent.detail?.name?.trim().slice(0, 20) || '';
+      if (!normalized) return;
 
       myNameRef.current = normalized;
       myAvatarRef.current = customEvent.detail?.avatar !== undefined ? customEvent.detail.avatar : myAvatarRef.current;
@@ -231,9 +190,6 @@ export const useSocket = () => {
     const handleVisibilityUpdate = (event: Event) => {
       const customEvent = event as CustomEvent<UpdateVisibilityPayload>;
       const nextInvisible = !!customEvent.detail?.isInvisible;
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(USER_INVISIBLE_STORAGE_KEY, String(nextInvisible));
-      }
       isInvisibleRef.current = nextInvisible;
       setInvisibleMode(nextInvisible);
       emitProfile();
@@ -247,7 +203,7 @@ export const useSocket = () => {
       window.removeEventListener('chat-update-visibility', handleVisibilityUpdate);
       socket.disconnect();
     };
-  }, [addMessage, updateMessage, updateSenderProfile, setMyId, setMyName, setMyAvatar, setInvisibleMode, setConnected, setOnlineCount, setOnlineUsers, setIsAiTyping, setAuthState, setGuestAiUsage]);
+  }, [accessToken, addMessage, authStatus, myAvatar, myId, myName, setConnected, setInvisibleMode, setIsAiTyping, setMyAvatar, setMyId, setMyName, setOnlineCount, setOnlineUsers, updateMessage, updateSenderProfile]);
 
   const sendMessage = (conversationId: string, content: string, attachment?: import('@shared/types/chat').Attachment) => {
     if (!socketRef.current) return;
@@ -256,10 +212,6 @@ export const useSocket = () => {
     socketRef.current.emit('client_send_message', {
       conversationId,
       conversationScope: activeScope,
-      senderId: myIdRef.current || getPersistentUserId(),
-      senderType: 'user',
-      senderName: myNameRef.current || getPersistentUserName(),
-      senderAvatar: myAvatarRef.current || getPersistentUserAvatar(),
       content,
       isStreaming: false,
       ...(attachment ? { attachment } : {}),
@@ -272,7 +224,6 @@ export const useSocket = () => {
     socketRef.current.emit('client_regenerate_ai_message', {
       conversationId,
       messageId,
-      senderId: myIdRef.current || getPersistentUserId(),
     });
   };
 

@@ -1,4 +1,5 @@
 import { Conversation, Message } from '@shared/types/chat';
+import { getSupabaseBrowserClient } from './supabase';
 
 const rawBackendUrl = process.env.NEXT_PUBLIC_BACKEND_URL?.trim() || '';
 
@@ -46,9 +47,38 @@ interface ConversationDetailResponse {
   messages: Message[];
 }
 
-async function requestBackend<T>(path: string, init?: RequestInit) {
+interface CurrentUserResponse {
+  ok: boolean;
+  user: {
+    id: string;
+    email: string;
+  };
+  profile: {
+    id: string;
+    email: string;
+    displayName: string;
+    avatarUrl: string;
+    role: string;
+    isInvisible: boolean;
+  };
+}
+
+async function getAccessToken() {
+  const { data } = await getSupabaseBrowserClient().auth.getSession();
+  return data.session?.access_token || '';
+}
+
+async function requestBackend<T>(path: string, init?: RequestInit, tokenOverride?: string) {
+  const token = tokenOverride ?? await getAccessToken();
+  const headers = new Headers(init?.headers || {});
+
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
   const response = await fetch(buildBackendUrl(path), {
     ...init,
+    headers,
     cache: 'no-store',
   });
 
@@ -61,46 +91,35 @@ async function requestBackend<T>(path: string, init?: RequestInit) {
 }
 
 export function fetchConversationList() {
-  const ownerId = typeof window === 'undefined'
-    ? ''
-    : window.localStorage.getItem('chat-persistent-user-id') || '';
-  return requestBackend<ConversationListResponse>(`/api/conversations?ownerId=${encodeURIComponent(ownerId)}`);
+  return requestBackend<ConversationListResponse>('/api/conversations');
 }
 
 export function fetchConversationDetail(conversationId: string) {
-  const ownerId = typeof window === 'undefined'
-    ? ''
-    : window.localStorage.getItem('chat-persistent-user-id') || '';
-  return requestBackend<ConversationDetailResponse>(`/api/conversations/${conversationId}?ownerId=${encodeURIComponent(ownerId)}`);
+  return requestBackend<ConversationDetailResponse>(`/api/conversations/${conversationId}`);
 }
 
 export function createPrivateConversation(title?: string) {
-  const ownerId = typeof window === 'undefined'
-    ? ''
-    : window.localStorage.getItem('chat-persistent-user-id') || '';
   return requestBackend<ConversationDetailResponse>('/api/conversations', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ ownerId, title }),
+    body: JSON.stringify({ title }),
   });
 }
 
 export function clearPrivateConversations() {
-  const ownerId = typeof window === 'undefined'
-    ? ''
-    : window.localStorage.getItem('chat-persistent-user-id') || '';
-  return requestBackend<{ ok: true }>(`/api/conversations/private?ownerId=${encodeURIComponent(ownerId)}`, {
+  return requestBackend<{ ok: true }>('/api/conversations/private', {
     method: 'DELETE',
   });
 }
 
 export function deletePrivateConversation(conversationId: string) {
-  const ownerId = typeof window === 'undefined'
-    ? ''
-    : window.localStorage.getItem('chat-persistent-user-id') || '';
-  return requestBackend<{ ok: true }>(`/api/conversations/${conversationId}?ownerId=${encodeURIComponent(ownerId)}`, {
+  return requestBackend<{ ok: true }>(`/api/conversations/${conversationId}`, {
     method: 'DELETE',
   });
+}
+
+export function fetchCurrentUser(tokenOverride?: string) {
+  return requestBackend<CurrentUserResponse>('/api/me', undefined, tokenOverride);
 }

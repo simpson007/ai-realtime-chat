@@ -16,7 +16,15 @@ BACKEND_ENV="apps/backend/.env"
 if [ ! -f "$BACKEND_ENV" ]; then
   echo "📝 [ENV] 正在生成后端配置文件..."
   cp apps/backend/.env.example "$BACKEND_ENV"
-  echo "⚠️  注意: 默认已生成 .env，请记得稍后修改为真实的 OpenAI Key。"
+  echo "⚠️  注意: 默认已生成后端 .env，请修改 Supabase、Admin Token 和 OpenAI 配置。"
+fi
+
+# 初始化前端配置 (如果 .env.local 不存在)
+FRONTEND_ENV="apps/frontend/.env.local"
+if [ ! -f "$FRONTEND_ENV" ]; then
+  echo "📝 [ENV] 正在生成前端配置文件..."
+  cp apps/frontend/.env.local.example "$FRONTEND_ENV"
+  echo "⚠️  注意: 默认已生成前端 .env.local，请填写 NEXT_PUBLIC_SUPABASE_URL 和 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY。"
 fi
 
 # 检查并安装根目录依赖
