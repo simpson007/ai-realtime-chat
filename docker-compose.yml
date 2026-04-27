@@ -22,8 +22,13 @@ services:
       SOCKET_MAX_HTTP_BUFFER_SIZE: ${SOCKET_MAX_HTTP_BUFFER_SIZE:-2097152}
     volumes:
       - backend-data:/data
-    expose:
-      - "3001"
+    ports:
+      - "127.0.0.1:3001:3001"
+    networks:
+      default:
+      shared-network:
+        aliases:
+          - chat-backend
 
   frontend:
     build:
@@ -40,19 +45,19 @@ services:
       PORT: 3000
     depends_on:
       - backend
-    expose:
-      - "3000"
-
-  nginx:
-    image: nginx:1.27-alpine
-    restart: unless-stopped
-    depends_on:
-      - frontend
-      - backend
     ports:
-      - "${HTTP_PORT:-80}:80"
-    volumes:
-      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - "127.0.0.1:3000:3000"
+    networks:
+      default:
+      shared-network:
+        aliases:
+          - chat-frontend
 
 volumes:
   backend-data:
+
+networks:
+  default:
+  shared-network:
+    external: true
+    name: shared-network

@@ -1,11 +1,11 @@
-# Docker 部署与安全说明
+# Docker + Nginx + Cloudflare 部署说明
 
 ## 已补上的高风险项
 
 1. `admin` 接口现在支持 `ADMIN_TOKEN` 鉴权。
 2. 后端 `CORS`、`trust proxy`、`JSON_LIMIT`、Socket 缓冲大小都改成了可配置。
 3. 前端不再写死 `localhost:3001`，支持反向代理后的同源部署。
-4. Docker 部署默认通过 `nginx -> frontend/backend` 的方式收口，只暴露一个公网端口。
+4. Docker 部署改为只监听宿主机回环地址，由宿主机 `nginx` 统一反代，不直接暴露前后端应用端口到公网。
 5. 聊天、会话、用户资料、AI 配置都已切到 Supabase，可脱离单机 SQLite 持久化。
 6. 登录态改为 Supabase Auth，头像和附件改为 Supabase Storage。
 
@@ -39,7 +39,7 @@
 `NEXT_PUBLIC_SUPABASE_URL`
 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
 
-2. 打开 SQL Editor，执行仓库里的 [supabase/schema.sql](/Users/yushenjian/Desktop/yusj-Project/聊天室/supabase/schema.sql)。
+2. 打开 SQL Editor，执行仓库里的 [supabase/schema.sql](/data/www/chat-room/supabase/schema.sql)。
 
 3. 确认已经创建：
 `profiles`
@@ -53,13 +53,39 @@
 4. 如需首个管理员账号，可先注册一个普通账号，再在 Supabase SQL Editor 手动执行：
 `update public.profiles set role = 'admin' where email = 'you@example.com';`
 
-## 推荐部署方式
+## 部署目标
+
+目标域名：`chat.yushenjian.com`
+
+推荐链路：
+`Cloudflare -> 宿主机 Nginx -> Docker frontend/backend`
+
+这样做的原因：
+1. 宿主机只开放 `80/443`，应用容器只监听 `127.0.0.1:3000/3001`。
+2. `nginx` 负责 `/`、`/api/*`、`/socket.io/*` 分流，Socket.IO 可以正常升级连接。
+3. Cloudflare 负责 DNS、TLS 前置、防护和 CDN，不需要把 Node 端口直接暴露到公网。
+
+## 服务器前置要求
+
+1. 一台 Linux 主机，已安装：
+`docker`
+`docker compose`
+`nginx`
+
+2. 云服务器安全组只开放：
+`80/tcp`
+`443/tcp`
+
+3. 域名 `chat.yushenjian.com` 已可在 Cloudflare 控制台管理。
+
+## 第一步：准备环境变量
 
 1. 复制环境文件：
 `cp .env.production.example .env.production`
 
-2. 填写至少这几个值：
-`CORS_ORIGIN`
+2. 至少填写这些值：
+`APP_DOMAIN=chat.yushenjian.com`
+`CORS_ORIGIN=https://chat.yushenjian.com`
 `SUPABASE_URL`
 `SUPABASE_SECRET_KEY`
 `NEXT_PUBLIC_SUPABASE_URL`
@@ -67,19 +93,88 @@
 `ADMIN_TOKEN`
 `OPENAI_API_KEY`（如果需要默认 OpenAI 配置）
 
-3. 启动：
+3. 保持：
+`NEXT_PUBLIC_BACKEND_URL=` 为空
+
+说明：前端会通过同域名相对路径访问后端，线上不需要写死后端地址。
+
+## 第二步：启动 Docker 应用
+
+1. 执行：
 `./deploy.sh`
 
-## 反向代理结构
+2. 启动后会得到：
+`127.0.0.1:3000` 对应 Next.js 前端
+`127.0.0.1:3001` 对应 Express + Socket.IO 后端
+
+说明：这两个端口只监听本机，不直接对公网开放。
+
+## 第三步：配置宿主机 Nginx
+
+1. 将仓库里的 [deploy/nginx.conf](/data/www/chat-room/deploy/nginx.conf) 复制到宿主机，例如：
+`/etc/nginx/conf.d/chat.yushenjian.com.conf`
+
+2. 如果你使用 Let's Encrypt：
+先为 `chat.yushenjian.com` 申请证书，然后保持配置中的证书路径不变。
+
+3. 如果你使用 Cloudflare Origin Certificate：
+把证书和私钥放到服务器，再把 [deploy/nginx.conf](/data/www/chat-room/deploy/nginx.conf) 里的：
+`ssl_certificate`
+`ssl_certificate_key`
+改成实际路径。
+
+4. 检查并重载：
+`nginx -t`
+`systemctl reload nginx`
+
+## 第四步：配置 Cloudflare
+
+1. 在 Cloudflare DNS 中创建：
+`Type: A`
+`Name: chat`
+`Content: 你的服务器公网 IP`
+`Proxy status: Proxied`
+
+2. 在 Cloudflare `SSL/TLS` 中设置：
+`Encryption mode: Full (strict)`
+
+3. 确认没有把 `chat.yushenjian.com` 设置成 `Flexible`。
+
+说明：`Flexible` 会导致回源不是 HTTPS，容易引发重定向循环或安全问题。
+
+4. 如果你开启了 Cache Rules/Page Rules，不要缓存以下动态路径：
+`/api/*`
+`/socket.io/*`
+
+5. Cloudflare 对 WebSocket 是支持的，这个项目的 `Socket.IO` 会通过 `nginx` 升级连接。
+
+## 路由结构
 
 1. `/` 转发到 Next.js 前端
-2. `/api/admin/*` 转发到后端管理接口
+2. `/api/*` 转发到后端接口
 3. `/socket.io/*` 转发到后端实时通信
 4. `/healthz` 转发到后端健康检查
 
+注意：之前配置只转发了 `/api/admin/*`，这会导致正式环境下普通接口例如 `/api/me`、`/api/conversations` 返回 404，现在已修正为整段 `/api/*` 都交给后端。
+
+## 上线检查
+
+1. 打开：
+`https://chat.yushenjian.com/healthz`
+
+2. 打开首页并确认：
+可以加载页面
+可以登录
+可以发送消息
+Socket.IO 可以建立连接
+
+3. 如需看容器日志：
+`docker compose -p ai-chat-stack --env-file .env.production logs -f`
+
 ## 生产环境建议
 
-1. 给 `nginx` 前面再加 HTTPS 终止层，例如云负载均衡、Caddy、Traefik 或 Nginx TLS。
-2. 服务器安全组只开放 80/443，不要直接暴露后端 3001。
+1. 服务器安全组只开放 `80/443`，不要放开 `3000/3001`。
+2. 使用 Cloudflare `Full (strict)`，不要使用 `Flexible`。
 3. 使用 Supabase 自带备份/Point-in-Time Recovery 或定期导出关键表。
 4. 监控 Supabase Storage、数据库行数和 AI 请求量，防止免费额度被打满。
+5. 后续建议再补服务端限流和登录失败保护。

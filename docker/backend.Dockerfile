@@ -1,4 +1,4 @@
-FROM node:20-bookworm-slim AS deps
+FROM node:24-bookworm-slim AS deps
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -13,7 +13,7 @@ COPY apps/backend apps/backend
 COPY packages/shared packages/shared
 RUN npm run build --workspace=backend
 
-FROM node:20-bookworm-slim AS runner
+FROM node:24-bookworm-slim AS runner
 ENV NODE_ENV=production
 WORKDIR /app
 
@@ -29,4 +29,3 @@ WORKDIR /app/apps/backend
 EXPOSE 3001
 
 CMD ["node", "dist/server.js"]
-

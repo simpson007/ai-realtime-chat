@@ -24,6 +24,8 @@ set -a
 source "$ENV_FILE"
 set +a
 
+APP_DOMAIN="${APP_DOMAIN:-chat.yushenjian.com}"
+
 if [[ -z "${CORS_ORIGIN:-}" ]]; then
   echo "CORS_ORIGIN 不能为空，例如 https://chat.example.com"
   exit 1
@@ -43,5 +45,7 @@ docker compose -p ai-chat-stack --env-file "$ENV_FILE" ps
 
 echo
 echo "部署完成。"
-echo "站点入口: http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo 'your-server'):${HTTP_PORT:-80}"
-echo "健康检查: http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo 'your-server'):${HTTP_PORT:-80}/healthz"
+echo "前端容器已绑定到: http://127.0.0.1:3000"
+echo "后端容器已绑定到: http://127.0.0.1:3001"
+echo "请将 deploy/nginx.conf 安装到宿主机 nginx，并把域名 ${APP_DOMAIN} 接到当前服务器。"
+echo "健康检查: https://${APP_DOMAIN}/healthz"
