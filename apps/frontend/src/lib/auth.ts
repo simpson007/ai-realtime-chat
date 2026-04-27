@@ -14,6 +14,13 @@ export async function signInWithPassword(email: string, password: string) {
   return getSupabaseBrowserClient().auth.signInWithPassword({ email, password });
 }
 
+export function normalizeLoginIdentifier(identifier: string) {
+  const normalized = String(identifier || '').trim().toLowerCase();
+  if (!normalized) return '';
+  if (normalized.includes('@')) return normalized;
+  return `${normalized}@admin.local`;
+}
+
 export async function signUpWithPassword(email: string, password: string, displayName?: string) {
   const response = await fetch(buildBackendUrl('/api/auth/register'), {
     method: 'POST',

@@ -65,6 +65,7 @@ export const Sidebar = () => {
   const {
     publicConversation,
     privateConversations,
+    messagesByConversation,
     activeConversationId,
     activeScope,
     myName,
@@ -112,6 +113,12 @@ export const Sidebar = () => {
   }, [isProfileMenuOpen]);
 
   const handleSelectConversation = async (conversation: Conversation) => {
+    if (messagesByConversation[conversation.id]) {
+      selectConversation(conversation.id, conversation.scope);
+      setSidebarOpen(false);
+      return;
+    }
+
     try {
       setLoadingConversationId(conversation.id);
       const detail = await fetchConversationDetail(conversation.id);

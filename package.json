@@ -10,8 +10,8 @@
   },
   "scripts": {
     "install:all": "npm install",
-    "dev:backend": "npm run dev --workspace=backend",
-    "dev:frontend": "npm run dev --workspace=frontend",
+    "dev:backend": "sh -c 'cd apps/backend && ts-node-dev --respawn --transpile-only src/server.ts'",
+    "dev:frontend": "sh -c 'cd apps/frontend && node scripts/next-dev.cjs'",
     "dev": "npx concurrently \"npm run dev:backend\" \"npm run dev:frontend\""
   },
   "devDependencies": {

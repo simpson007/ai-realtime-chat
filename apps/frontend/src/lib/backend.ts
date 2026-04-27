@@ -39,6 +39,7 @@ export function getSocketServerUrl() {
 
 interface ConversationListResponse {
   publicConversation: Conversation;
+  publicMessages: Message[];
   privateConversations: Conversation[];
 }
 
@@ -62,6 +63,16 @@ interface CurrentUserResponse {
     isInvisible: boolean;
   };
 }
+
+type CurrentUserCacheEntry = {
+  expiresAt: number;
+  promise: Promise<CurrentUserResponse>;
+  token: string;
+};
+
+const CURRENT_USER_CACHE_TTL_MS = 5000;
+let currentUserCacheEntry: CurrentUserCacheEntry | null = null;
+const conversationDetailRequests = new Map<string, Promise<ConversationDetailResponse>>();
 
 async function getAccessToken() {
   const { data } = await getSupabaseBrowserClient().auth.getSession();
@@ -95,7 +106,19 @@ export function fetchConversationList() {
 }
 
 export function fetchConversationDetail(conversationId: string) {
-  return requestBackend<ConversationDetailResponse>(`/api/conversations/${conversationId}`);
+  const existing = conversationDetailRequests.get(conversationId);
+  if (existing) {
+    return existing;
+  }
+
+  const request = requestBackend<ConversationDetailResponse>(`/api/conversations/${conversationId}`);
+  conversationDetailRequests.set(conversationId, request);
+
+  return request.finally(() => {
+    if (conversationDetailRequests.get(conversationId) === request) {
+      conversationDetailRequests.delete(conversationId);
+    }
+  });
 }
 
 export function createPrivateConversation(title?: string) {
@@ -121,5 +144,34 @@ export function deletePrivateConversation(conversationId: string) {
 }
 
 export function fetchCurrentUser(tokenOverride?: string) {
-  return requestBackend<CurrentUserResponse>('/api/me', undefined, tokenOverride);
+  const load = async () => {
+    const token = tokenOverride ?? await getAccessToken();
+    const now = Date.now();
+
+    if (
+      currentUserCacheEntry &&
+      currentUserCacheEntry.token === token &&
+      currentUserCacheEntry.expiresAt > now
+    ) {
+      return currentUserCacheEntry.promise;
+    }
+
+    const promise = requestBackend<CurrentUserResponse>('/api/me', undefined, token);
+    currentUserCacheEntry = {
+      token,
+      promise,
+      expiresAt: now + CURRENT_USER_CACHE_TTL_MS,
+    };
+
+    try {
+      return await promise;
+    } catch (error) {
+      if (currentUserCacheEntry?.promise === promise) {
+        currentUserCacheEntry = null;
+      }
+      throw error;
+    }
+  };
+
+  return load();
 }

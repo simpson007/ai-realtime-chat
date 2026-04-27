@@ -17,9 +17,18 @@ create table if not exists public.profiles (
   avatar_url text not null default '',
   role text not null default 'user' check (role in ('user', 'admin')),
   is_invisible boolean not null default false,
+  is_banned boolean not null default false,
+  banned_reason text not null default '',
+  is_muted boolean not null default false,
+  muted_reason text not null default '',
   created_at timestamptz not null default timezone('utc', now()),
   updated_at timestamptz not null default timezone('utc', now())
 );
+
+alter table public.profiles add column if not exists is_banned boolean not null default false;
+alter table public.profiles add column if not exists banned_reason text not null default '';
+alter table public.profiles add column if not exists is_muted boolean not null default false;
+alter table public.profiles add column if not exists muted_reason text not null default '';
 
 create or replace function public.handle_new_user()
 returns trigger

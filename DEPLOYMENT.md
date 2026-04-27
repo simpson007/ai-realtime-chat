@@ -19,13 +19,13 @@
 说明：前端展示时依然做了掩码，但数据库中仍是明文。
 建议：限制后台管理权限、保护 Supabase 项目访问权限，并开启定期轮换。
 
-3. 管理页现在依赖 `ADMIN_TOKEN`。
-说明：这已经比裸开放安全很多，但仍建议把 `/admin` 放在 HTTPS 后，并只让内部人员掌握口令。
-建议：生产环境至少使用强随机口令，并定期轮换。
+3. 管理页现在依赖 `ADMIN_TOKEN` 或 Supabase `admin` 角色。
+说明：后端启动时会强制校验 `ADMIN_TOKEN` 不是空值或示例值，同时也支持把指定 Supabase 用户提升为 `profiles.role = 'admin'` 后直接管理。
+建议：生产环境继续保留强随机 `ADMIN_TOKEN`，并只给极少数账号分配 `admin` 角色。
 
-4. 当前还没有服务端限流。
-说明：恶意请求可能导致模型费用上涨或服务被刷。
-建议：后续增加 IP/用户级限流和调用配额。
+4. 已补上第一层服务端限流和 AI 配额。
+说明：注册接口已经增加 IP 级频率限制，Socket AI 调用已经增加游客/登录用户的分钟级、日级和并发级限制。
+建议：如果你的业务规模继续增长，再把这些限制迁移到 Redis 或网关层，避免单机内存计数在多实例部署时失效。
 
 5. 对象存储目前采用 Supabase public bucket 直链访问。
 说明：这样接入最简单，但对象 URL 可被持有链接的人访问。
@@ -93,7 +93,16 @@
 `ADMIN_TOKEN`
 `OPENAI_API_KEY`（如果需要默认 OpenAI 配置）
 
-3. 保持：
+3. 推荐同时确认这些安全阈值：
+`REGISTER_LIMIT_MAX_ATTEMPTS=5`
+`REGISTER_LIMIT_HOURLY_MAX_ATTEMPTS=20`
+`GUEST_AI_DAILY_LIMIT=5`
+`GUEST_AI_MINUTE_LIMIT=3`
+`USER_AI_DAILY_LIMIT=200`
+`USER_AI_MINUTE_LIMIT=20`
+`AI_CONCURRENT_LIMIT_PER_ACTOR=1`
+
+4. 保持：
 `NEXT_PUBLIC_BACKEND_URL=` 为空
 
 说明：前端会通过同域名相对路径访问后端，线上不需要写死后端地址。
@@ -177,4 +186,6 @@ Socket.IO 可以建立连接
 2. 使用 Cloudflare `Full (strict)`，不要使用 `Flexible`。
 3. 使用 Supabase 自带备份/Point-in-Time Recovery 或定期导出关键表。
 4. 监控 Supabase Storage、数据库行数和 AI 请求量，防止免费额度被打满。
-5. 后续建议再补服务端限流和登录失败保护。
+5. 宿主机 `nginx` 已加入 `/api/auth/register`、`/api/admin/*`、`/socket.io/*` 的基础限流，更新配置后记得执行：
+`nginx -t`
+`systemctl reload nginx`

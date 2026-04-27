@@ -28,6 +28,7 @@ interface ChatState {
 
   hydrateConversationOverview: (publicConversation: Conversation, privateConversations: Conversation[]) => void;
   setConversationMessages: (conversationId: string, messages: Message[]) => void;
+  removeMessage: (conversationId: string, messageId: string) => void;
   addPrivateConversation: (conversation: Conversation) => void;
   removePrivateConversation: (conversationId: string) => void;
   clearPrivateConversationState: () => void;
@@ -172,6 +173,33 @@ export const useChatStore = create<ChatState>((set) => ({
       };
     }),
 
+  removeMessage: (conversationId, messageId) =>
+    set((state) => {
+      const existingMessages = state.messagesByConversation[conversationId] || [];
+      const nextMessages = existingMessages.filter((message) => message.id !== messageId);
+      if (nextMessages.length === existingMessages.length) {
+        return state;
+      }
+
+      const nextPublicConversation =
+        state.publicConversation?.id === conversationId
+          ? updateConversationPreview(state.publicConversation, nextMessages)
+          : state.publicConversation;
+
+      const nextPrivateConversations = state.privateConversations.map((conversation) =>
+        conversation.id === conversationId ? updateConversationPreview(conversation, nextMessages) : conversation
+      );
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationId]: nextMessages,
+        },
+        publicConversation: nextPublicConversation,
+        privateConversations: nextPrivateConversations,
+      };
+    }),
+
   addPrivateConversation: (conversation) =>
     set((state) => ({
       privateConversations: [conversation, ...state.privateConversations.filter((item) => item.id !== conversation.id)],
@@ -232,7 +260,21 @@ export const useChatStore = create<ChatState>((set) => ({
         return state;
       }
 
-      const nextMessages = [...existingMessages, message];
+      const optimisticIndex =
+        message.clientRequestId
+          ? existingMessages.findIndex((item) =>
+              item.clientRequestId === message.clientRequestId &&
+              item.senderType === message.senderType
+            )
+          : -1;
+      const nextMessages =
+        optimisticIndex >= 0
+          ? existingMessages.map((item, index) =>
+              index === optimisticIndex
+                ? { ...message, isPending: false }
+                : item
+            )
+          : [...existingMessages, message];
       const nextMessagesByConversation = {
         ...state.messagesByConversation,
         [message.conversationId]: nextMessages,

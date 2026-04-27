@@ -14,6 +14,7 @@ interface ProfileUpdatedPayload {
 interface SendBlockedPayload {
   word: string;
   reason: string;
+  clientRequestId?: string;
 }
 
 interface UpdateMyProfilePayload {
@@ -31,6 +32,8 @@ export const useSocket = () => {
   const myNameRef = useRef('');
   const myAvatarRef = useRef('');
   const isInvisibleRef = useRef(false);
+  const pendingConversationByRequestRef = useRef<Record<string, string>>({});
+  const pendingAiMessageByRequestRef = useRef<Record<string, string>>({});
 
   const accessToken = useChatStore((state) => state.accessToken);
   const authStatus = useChatStore((state) => state.authStatus);
@@ -41,9 +44,9 @@ export const useSocket = () => {
 
   const {
     addMessage,
+    removeMessage,
     updateMessage,
     updateSenderProfile,
-    setMyId,
     setMyName,
     setMyAvatar,
     setInvisibleMode,
@@ -109,6 +112,16 @@ export const useSocket = () => {
     });
 
     socket.on('server_broadcast_message', (message: Message) => {
+      if (message.clientRequestId) {
+        if (message.senderType === 'ai') {
+          const optimisticAiId = pendingAiMessageByRequestRef.current[message.clientRequestId];
+          if (optimisticAiId) {
+            removeMessage(message.conversationId, optimisticAiId);
+            delete pendingAiMessageByRequestRef.current[message.clientRequestId];
+          }
+        }
+        delete pendingConversationByRequestRef.current[message.clientRequestId];
+      }
       addMessage(message);
     });
 
@@ -133,6 +146,18 @@ export const useSocket = () => {
     });
 
     socket.on('send_blocked', (data: SendBlockedPayload) => {
+      if (data.clientRequestId) {
+        const conversationId = pendingConversationByRequestRef.current[data.clientRequestId];
+        const optimisticAiId = pendingAiMessageByRequestRef.current[data.clientRequestId];
+        delete pendingConversationByRequestRef.current[data.clientRequestId];
+        delete pendingAiMessageByRequestRef.current[data.clientRequestId];
+        if (conversationId) {
+          removeMessage(conversationId, `temp:${data.clientRequestId}`);
+          if (optimisticAiId) {
+            removeMessage(conversationId, optimisticAiId);
+          }
+        }
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<SendBlockedPayload>('chat-send-blocked', { detail: data }));
       }
@@ -203,13 +228,63 @@ export const useSocket = () => {
       window.removeEventListener('chat-update-visibility', handleVisibilityUpdate);
       socket.disconnect();
     };
-  }, [accessToken, addMessage, authStatus, myAvatar, myId, myName, setConnected, setInvisibleMode, setIsAiTyping, setMyAvatar, setMyId, setMyName, setOnlineCount, setOnlineUsers, updateMessage, updateSenderProfile]);
+  }, [accessToken, addMessage, authStatus, myId, removeMessage, setConnected, setInvisibleMode, setIsAiTyping, setMyAvatar, setMyName, setOnlineCount, setOnlineUsers, updateMessage, updateSenderProfile]);
 
-  const sendMessage = (conversationId: string, content: string, attachment?: import('@shared/types/chat').Attachment) => {
-    if (!socketRef.current) return;
+  const sendMessage = (
+    conversationId: string,
+    content: string,
+    attachment?: import('@shared/types/chat').Attachment,
+    options?: { expectAi?: boolean },
+  ) => {
+    if (!socketRef.current || !socketRef.current.connected) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent<SendBlockedPayload>('chat-send-blocked', {
+          detail: { word: '', reason: '连接尚未建立，请稍后重试。' },
+        }));
+      }
+      return;
+    }
 
     const activeScope = conversationId === 'public-lobby' ? 'public' : 'private';
+    const clientRequestId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    pendingConversationByRequestRef.current[clientRequestId] = conversationId;
+    addMessage({
+      id: `temp:${clientRequestId}`,
+      clientRequestId,
+      conversationId,
+      conversationScope: activeScope,
+      senderId: myIdRef.current,
+      senderType: 'user',
+      senderName: myNameRef.current || '你',
+      senderAvatar: myAvatarRef.current || '',
+      content,
+      timestamp: Date.now(),
+      isStreaming: false,
+      isPending: true,
+      ...(attachment ? { attachment } : {}),
+    });
+
+    if (options?.expectAi) {
+      const optimisticAiId = `temp-ai:${clientRequestId}`;
+      pendingAiMessageByRequestRef.current[clientRequestId] = optimisticAiId;
+      addMessage({
+        id: optimisticAiId,
+        clientRequestId,
+        conversationId,
+        conversationScope: activeScope,
+        senderId: undefined,
+        senderType: 'ai',
+        senderName: '惊蛰 [AI]',
+        senderAvatar: '',
+        content: '',
+        timestamp: Date.now() + 1,
+        isStreaming: true,
+        isPending: true,
+      });
+    }
+
     socketRef.current.emit('client_send_message', {
+      clientRequestId,
       conversationId,
       conversationScope: activeScope,
       content,

@@ -27,6 +27,10 @@ type ProfileRow = {
   avatar_url: string;
   role: 'user' | 'admin';
   is_invisible: boolean;
+  is_banned: boolean;
+  banned_reason: string;
+  is_muted: boolean;
+  muted_reason: string;
   created_at: string;
   updated_at: string;
 };
@@ -56,6 +60,32 @@ type MessageRow = {
   created_at: string;
 };
 
+type AdminUserSummary = ReturnType<typeof mapProfile> & {
+  conversationCount: number;
+  messageCount: number;
+  lastSeenAt: string | null;
+  createdAt: string;
+};
+
+type AdminMessageSummary = ReturnType<typeof mapMessage> & {
+  conversationTitle: string;
+  ownerId: string | null;
+  ownerEmail: string;
+};
+
+type AdminConversationSummary = {
+  id: string;
+  title: string;
+  scope: 'public' | 'private';
+  ownerId: string | null;
+  ownerEmail: string;
+  description: string;
+  messageCount: number;
+  lastMessage: string;
+  updatedAt: string;
+  createdAt: string;
+};
+
 type ServiceRow = {
   id: string;
   alias: string;
@@ -77,6 +107,12 @@ type ModelRow = {
   is_default: boolean;
   created_at: string;
   updated_at: string;
+};
+
+type RemoteModelOption = {
+  id: string;
+  alias: string;
+  alreadyExists: boolean;
 };
 
 type JoinedModel = ModelRow & {
@@ -110,6 +146,16 @@ type SocketWithAuth = Socket & {
   };
 };
 
+type RateLimitState = {
+  count: number;
+  resetAt: number;
+};
+
+type DailyQuotaState = {
+  count: number;
+  dateKey: string;
+};
+
 const PROVIDER_DEFAULTS: Record<string, ProviderDefault> = {
   openai: { baseURL: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   'openai-response': { baseURL: 'https://api.openai.com/v1', model: 'gpt-4o' },
@@ -129,12 +175,23 @@ const ALLOWED_ORIGINS = String(process.env.CORS_ORIGIN || '')
   .filter(Boolean);
 const MAX_HTTP_BUFFER_SIZE = Number(process.env.SOCKET_MAX_HTTP_BUFFER_SIZE || 2 * 1024 * 1024);
 const JSON_LIMIT = process.env.JSON_LIMIT || '1mb';
+const REGISTER_LIMIT_WINDOW_MS = Number(process.env.REGISTER_LIMIT_WINDOW_MS || 10 * 60 * 1000);
+const REGISTER_LIMIT_MAX_ATTEMPTS = Number(process.env.REGISTER_LIMIT_MAX_ATTEMPTS || 5);
+const REGISTER_LIMIT_HOURLY_WINDOW_MS = Number(process.env.REGISTER_LIMIT_HOURLY_WINDOW_MS || 60 * 60 * 1000);
+const REGISTER_LIMIT_HOURLY_MAX_ATTEMPTS = Number(process.env.REGISTER_LIMIT_HOURLY_MAX_ATTEMPTS || 20);
+const REGISTER_EMAIL_COOLDOWN_MS = Number(process.env.REGISTER_EMAIL_COOLDOWN_MS || 10 * 60 * 1000);
+const GUEST_AI_DAILY_LIMIT = Number(process.env.GUEST_AI_DAILY_LIMIT || 5);
+const GUEST_AI_MINUTE_LIMIT = Number(process.env.GUEST_AI_MINUTE_LIMIT || 3);
+const USER_AI_DAILY_LIMIT = Number(process.env.USER_AI_DAILY_LIMIT || 200);
+const USER_AI_MINUTE_LIMIT = Number(process.env.USER_AI_MINUTE_LIMIT || 20);
+const AI_CONCURRENT_LIMIT_PER_ACTOR = Number(process.env.AI_CONCURRENT_LIMIT_PER_ACTOR || 1);
+const AI_QUOTA_WINDOW_MS = 60 * 1000;
 
 const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
   enabled: true,
   systemPrompt: '你是一个专业的AI助手。请注意：你的回复中如果包含敏感词汇也会被自动过滤。',
   temperature: 0.7,
-  triggerPrefix: '@AI',
+  triggerPrefix: '@惊蛰AI',
   defaultModelAlias: 'ai',
 };
 
@@ -152,6 +209,20 @@ class WordFilter {
 
 const filter = new WordFilter();
 const onlineUsers = new Map<string, OnlineUserState>();
+const registerIpWindow = new Map<string, RateLimitState>();
+const registerIpHourlyWindow = new Map<string, RateLimitState>();
+const registerEmailCooldown = new Map<string, number>();
+const aiMinuteQuota = new Map<string, RateLimitState>();
+const aiDailyQuota = new Map<string, DailyQuotaState>();
+const aiActiveGenerations = new Map<string, number>();
+let runtimeAdminToken = '';
+
+function getDateKey(date = new Date()) {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 function getAllowedOrigins() {
   return ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : DEFAULT_CORS_ORIGINS;
@@ -179,6 +250,20 @@ function normalizeSenderName(name: string) {
 
 function maskApiKey(apiKey: string) {
   return apiKey ? `***${String(apiKey).slice(-4)}` : '';
+}
+
+function isMaskedApiKeyValue(apiKey?: string | null) {
+  const normalized = String(apiKey || '').trim();
+  return normalized.startsWith('***');
+}
+
+function isPlaceholderApiKey(apiKey?: string | null) {
+  const normalized = String(apiKey || '').trim();
+  return !normalized || normalized === 'your_api_key_here';
+}
+
+function getSeedOpenAIModelName() {
+  return String(process.env.OPENAI_MODEL || '').trim() || PROVIDER_DEFAULTS.openai.model;
 }
 
 function toTimestamp(value?: string | null) {
@@ -210,24 +295,105 @@ function secureTokenEqual(left: string, right: string) {
   return timingSafeEqual(leftBuffer, rightBuffer);
 }
 
-function extractAdminToken(req: Request) {
-  const headerToken = String(req.header('x-admin-token') || '').trim();
-  if (headerToken) return headerToken;
-
-  const authHeader = String(req.header('authorization') || '').trim();
-  if (authHeader.toLowerCase().startsWith('bearer ')) {
-    return authHeader.slice(7).trim();
-  }
-
-  return '';
-}
-
 function extractBearerToken(req: Request) {
   const authHeader = String(req.header('authorization') || '').trim();
   if (authHeader.toLowerCase().startsWith('bearer ')) {
     return authHeader.slice(7).trim();
   }
   return '';
+}
+
+function getClientIp(req: Request) {
+  const forwardedFor = String(req.header('x-forwarded-for') || '')
+    .split(',')[0]
+    .trim();
+  const cfConnectingIp = String(req.header('cf-connecting-ip') || '').trim();
+  const ip = forwardedFor || cfConnectingIp || req.ip || req.socket.remoteAddress || 'unknown';
+  return ip.replace(/^::ffff:/, '');
+}
+
+function getSocketIp(socket: Socket) {
+  const forwardedFor = String(socket.handshake.headers['x-forwarded-for'] || '')
+    .split(',')[0]
+    .trim();
+  const cfConnectingIp = String(socket.handshake.headers['cf-connecting-ip'] || '').trim();
+  const ip = forwardedFor || cfConnectingIp || socket.handshake.address || 'unknown';
+  return ip.replace(/^::ffff:/, '');
+}
+
+function bumpWindowCounter(store: Map<string, RateLimitState>, key: string, windowMs: number) {
+  const now = Date.now();
+  const current = store.get(key);
+
+  if (!current || current.resetAt <= now) {
+    const next = { count: 1, resetAt: now + windowMs };
+    store.set(key, next);
+    return next;
+  }
+
+  current.count += 1;
+  store.set(key, current);
+  return current;
+}
+
+function getDailyCounter(store: Map<string, DailyQuotaState>, key: string) {
+  const dateKey = getDateKey();
+  const current = store.get(key);
+  if (!current || current.dateKey !== dateKey) {
+    const next = { count: 0, dateKey };
+    store.set(key, next);
+    return next;
+  }
+  return current;
+}
+
+function incrementDailyCounter(store: Map<string, DailyQuotaState>, key: string) {
+  const current = getDailyCounter(store, key);
+  current.count += 1;
+  store.set(key, current);
+  return current;
+}
+
+function tryAcquireActiveGenerationSlot(actorKey: string) {
+  const current = aiActiveGenerations.get(actorKey) || 0;
+  if (current >= AI_CONCURRENT_LIMIT_PER_ACTOR) {
+    return false;
+  }
+
+  aiActiveGenerations.set(actorKey, current + 1);
+  return true;
+}
+
+function releaseActiveGenerationSlot(actorKey: string) {
+  const current = aiActiveGenerations.get(actorKey) || 0;
+  if (current <= 1) {
+    aiActiveGenerations.delete(actorKey);
+    return;
+  }
+
+  aiActiveGenerations.set(actorKey, current - 1);
+}
+
+function getConfiguredAdminToken() {
+  return runtimeAdminToken;
+}
+
+function validateSecurityConfig() {
+  const configuredToken = String(process.env.ADMIN_TOKEN || '').trim();
+  const isPlaceholder = !configuredToken || configuredToken === 'replace-with-a-long-random-token';
+  const isProduction = process.env.NODE_ENV === 'production';
+
+  if (isPlaceholder) {
+    if (isProduction) {
+      throw new Error('ADMIN_TOKEN 未配置为安全值，已拒绝启动服务');
+    }
+
+    runtimeAdminToken = randomUUID();
+    console.warn(`ADMIN_TOKEN 未配置，开发环境已生成临时口令: ${runtimeAdminToken}`);
+    return;
+  }
+
+  runtimeAdminToken = configuredToken;
 }
 
 async function ensureProfileForUser(user: User) {
@@ -296,6 +462,21 @@ async function authenticateAccessToken(token: string) {
   };
 }
 
+function getProfileAccessError(profile: ProfileRow | undefined | null, mode: 'auth' | 'message') {
+  if (!profile) return null;
+  if (profile.is_banned) {
+    return profile.banned_reason
+      ? `账号已被封禁：${profile.banned_reason}`
+      : '账号已被封禁，请联系管理员';
+  }
+  if (mode === 'message' && profile.is_muted) {
+    return profile.muted_reason
+      ? `你已被禁言：${profile.muted_reason}`
+      : '你已被禁言，请联系管理员';
+  }
+  return null;
+}
+
 async function requireUserAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   try {
     const token = extractBearerToken(req);
@@ -312,6 +493,11 @@ async function requireUserAuth(req: AuthenticatedRequest, res: Response, next: N
 
     req.authUser = auth.user;
     req.authProfile = auth.profile;
+    const accessError = getProfileAccessError(auth.profile, 'auth');
+    if (accessError) {
+      res.status(403).json({ ok: false, error: accessError });
+      return;
+    }
     next();
   } catch (error: any) {
     res.status(401).json({ ok: false, error: error?.message || '鉴权失败' });
@@ -349,20 +535,35 @@ function createGuestIdentity(input: { guestId?: string; guestName?: string; gues
   } satisfies GuestIdentity;
 }
 
-function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
-  const configuredToken = String(process.env.ADMIN_TOKEN || '').trim();
-  if (!configuredToken) {
+async function requireAdminAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const configuredToken = getConfiguredAdminToken();
+  const headerToken = String(req.header('x-admin-token') || '').trim();
+  if (headerToken && secureTokenEqual(headerToken, configuredToken)) {
     next();
     return;
   }
 
-  const providedToken = extractAdminToken(req);
-  if (!providedToken || !secureTokenEqual(providedToken, configuredToken)) {
+  const bearerToken = extractBearerToken(req);
+  if (bearerToken) {
+    try {
+      const auth = await authenticateAccessToken(bearerToken);
+      if (auth?.profile.role === 'admin') {
+        req.authUser = auth.user;
+        req.authProfile = auth.profile;
+        next();
+        return;
+      }
+    } catch {
+      // Fall through to unified unauthorized response.
+    }
+  }
+
+  if (headerToken || bearerToken) {
     res.status(401).json({ ok: false, error: '未授权的管理请求' });
     return;
   }
 
-  next();
+  res.status(401).json({ ok: false, error: '未授权的管理请求' });
 }
 
 async function ensureBaseData() {
@@ -388,12 +589,54 @@ async function ensureBaseData() {
     }, { onConflict: 'key' });
   if (configError) throw configError;
 
+  const [{ data: existingServices, error: existingServicesError }, { data: existingModels, error: existingModelsError }] = await Promise.all([
+    supabaseAdmin.from('ai_services').select('*'),
+    supabaseAdmin.from('ai_models').select('*'),
+  ]);
+  if (existingServicesError) throw existingServicesError;
+  if (existingModelsError) throw existingModelsError;
+
+  const services = (existingServices || []) as ServiceRow[];
+  const models = (existingModels || []) as ModelRow[];
+  const bootstrapModelName = getSeedOpenAIModelName();
+
+  if (services.length === 1 && models.length === 1) {
+    const [service] = services;
+    const [model] = models;
+    const looksLikeBootstrapPlaceholder =
+      service.alias === 'openai' &&
+      service.name === 'OpenAI' &&
+      service.provider === 'openai' &&
+      model.service_id === service.id &&
+      model.alias === DEFAULT_GLOBAL_CONFIG.defaultModelAlias &&
+      model.name === bootstrapModelName &&
+      isPlaceholderApiKey(service.api_key);
+
+    if (looksLikeBootstrapPlaceholder) {
+      const { error: deleteModelError } = await supabaseAdmin
+        .from('ai_models')
+        .delete()
+        .eq('id', model.id);
+      if (deleteModelError) throw deleteModelError;
+
+      const { error: deleteServiceError } = await supabaseAdmin
+        .from('ai_services')
+        .delete()
+        .eq('id', service.id);
+      if (deleteServiceError) throw deleteServiceError;
+    }
+  }
+
   const { count, error: countError } = await supabaseAdmin
     .from('ai_services')
     .select('*', { head: true, count: 'exact' });
   if (countError) throw countError;
 
   if ((count || 0) > 0) return;
+
+  if (isPlaceholderApiKey(process.env.OPENAI_API_KEY)) {
+    return;
+  }
 
   const now = createIsoTimestamp();
   const serviceId = randomUUID();
@@ -416,13 +659,70 @@ async function ensureBaseData() {
     id: modelId,
     service_id: serviceId,
     alias: DEFAULT_GLOBAL_CONFIG.defaultModelAlias,
-    name: PROVIDER_DEFAULTS.openai.model,
+    name: bootstrapModelName,
     enabled: true,
     is_default: true,
     created_at: now,
     updated_at: now,
   });
   if (modelError) throw modelError;
+}
+
+function isRegisterRateLimited(ip: string, email: string) {
+  const shortWindow = bumpWindowCounter(registerIpWindow, ip, REGISTER_LIMIT_WINDOW_MS);
+  if (shortWindow.count > REGISTER_LIMIT_MAX_ATTEMPTS) {
+    return `注册过于频繁，请在 ${Math.ceil((shortWindow.resetAt - Date.now()) / 60000)} 分钟后重试`;
+  }
+
+  const hourlyWindow = bumpWindowCounter(registerIpHourlyWindow, ip, REGISTER_LIMIT_HOURLY_WINDOW_MS);
+  if (hourlyWindow.count > REGISTER_LIMIT_HOURLY_MAX_ATTEMPTS) {
+    return `当前 IP 注册次数过多，请在 ${Math.ceil((hourlyWindow.resetAt - Date.now()) / 60000)} 分钟后重试`;
+  }
+
+  const nextAllowedAt = registerEmailCooldown.get(email) || 0;
+  if (nextAllowedAt > Date.now()) {
+    return `该邮箱刚刚尝试过注册，请稍后再试`;
+  }
+
+  registerEmailCooldown.set(email, Date.now() + REGISTER_EMAIL_COOLDOWN_MS);
+  return null;
+}
+
+function getAiQuotaDecision(input: { isGuest: boolean; senderKey: string; ip: string }) {
+  const minuteLimit = input.isGuest ? GUEST_AI_MINUTE_LIMIT : USER_AI_MINUTE_LIMIT;
+  const dailyLimit = input.isGuest ? GUEST_AI_DAILY_LIMIT : USER_AI_DAILY_LIMIT;
+  const minuteKey = `${input.senderKey}:minute`;
+  const ipMinuteKey = `${input.ip}:minute`;
+  const dailyKey = `${input.senderKey}:daily`;
+
+  const actorMinute = bumpWindowCounter(aiMinuteQuota, minuteKey, AI_QUOTA_WINDOW_MS);
+  if (actorMinute.count > minuteLimit) {
+    return {
+      allowed: false,
+      reason: input.isGuest ? '游客 AI 调用过于频繁，请稍后再试或登录后继续。' : '你的 AI 调用过于频繁，请稍后再试。',
+    };
+  }
+
+  if (input.isGuest) {
+    const ipMinute = bumpWindowCounter(aiMinuteQuota, ipMinuteKey, AI_QUOTA_WINDOW_MS);
+    if (ipMinute.count > minuteLimit) {
+      return {
+        allowed: false,
+        reason: '当前网络下的游客 AI 调用过于频繁，请稍后再试或登录后继续。',
+      };
+    };
+  }
+
+  const actorDaily = getDailyCounter(aiDailyQuota, dailyKey);
+  if (actorDaily.count >= dailyLimit) {
+    return {
+      allowed: false,
+      reason: input.isGuest ? '今日游客 AI 次数已用完，请登录后继续。' : '今日 AI 调用额度已用完，请明天再试。',
+    };
+  }
+
+  incrementDailyCounter(aiDailyQuota, dailyKey);
+  return { allowed: true, reason: '' };
 }
 
 async function loadGlobalConfig(): Promise<GlobalConfig> {
@@ -435,10 +735,17 @@ async function loadGlobalConfig(): Promise<GlobalConfig> {
   if (error) throw error;
   if (!data?.value) return DEFAULT_GLOBAL_CONFIG;
 
-  return {
+  const merged = {
     ...DEFAULT_GLOBAL_CONFIG,
     ...(data.value as Partial<GlobalConfig>),
   };
+
+  const normalizedTriggerPrefix = String(merged.triggerPrefix || '').trim().toLowerCase();
+  if (!normalizedTriggerPrefix || normalizedTriggerPrefix === '@ai' || normalizedTriggerPrefix === 'ai') {
+    merged.triggerPrefix = DEFAULT_GLOBAL_CONFIG.triggerPrefix;
+  }
+
+  return merged;
 }
 
 async function saveGlobalConfig(nextConfig: GlobalConfig) {
@@ -472,6 +779,32 @@ async function getModels() {
     .order('created_at', { ascending: true });
   if (error) throw error;
   return (data || []) as ModelRow[];
+}
+
+async function getServiceModelRows(serviceId: string) {
+  const { data, error } = await supabaseAdmin
+    .from('ai_models')
+    .select('*')
+    .eq('service_id', serviceId)
+    .order('created_at', { ascending: true });
+  if (error) throw error;
+  return (data || []) as ModelRow[];
+}
+
+function extractRemoteModelNames(models: any) {
+  const items = Array.isArray(models?.data) ? models.data : [];
+  return items
+    .map((item: any) => String(item?.id || '').trim())
+    .filter(Boolean);
+}
+
+function buildRemoteModelOptions(remoteNames: string[], existingRows: ModelRow[]) {
+  const existingByName = new Set(existingRows.map((model) => String(model.name || '').toLowerCase()));
+  return remoteNames.map((name) => ({
+    id: name,
+    alias: normalizeAlias(name, `model-${Date.now()}`),
+    alreadyExists: existingByName.has(name.toLowerCase()),
+  })) satisfies RemoteModelOption[];
 }
 
 async function listServicesWithModels(maskSecrets = true) {
@@ -516,10 +849,27 @@ async function getAdminPayload() {
 }
 
 function createOpenAICompatibleClient(service: ServiceRow) {
+  if (!String(service.api_key || '').trim()) {
+    throw new Error('请先填写 API 密钥，再执行检测');
+  }
   return new OpenAI({
-    apiKey: service.api_key || 'sk-fake',
+    apiKey: service.api_key,
     baseURL: service.base_url || 'https://api.openai.com/v1',
   });
+}
+
+function mergeServiceDraft(current: ServiceRow, body: any): ServiceRow {
+  const nextApiKey = String(body?.apiKey ?? '').trim();
+  return {
+    ...current,
+    alias: normalizeAlias(body?.alias ?? current.alias, current.alias),
+    name: String(body?.name ?? current.name).trim(),
+    provider: String(body?.provider ?? current.provider).trim(),
+    api_key: nextApiKey && !isMaskedApiKeyValue(nextApiKey) ? nextApiKey : current.api_key,
+    base_url: String(body?.baseURL ?? current.base_url ?? '').trim(),
+    enabled: body?.enabled !== undefined ? body.enabled !== false : current.enabled,
+    updated_at: current.updated_at,
+  };
 }
 
 async function getServiceById(id: string) {
@@ -552,14 +902,61 @@ async function getJoinedModel(model: ModelRow | null) {
   } as JoinedModel;
 }
 
-async function getDefaultModel() {
+async function getFirstEnabledModel() {
+  const models = await getModels();
+
+  for (const model of models) {
+    if (!model.enabled) continue;
+    const joined = await getJoinedModel(model);
+    if (joined && joined.service.enabled) {
+      return joined;
+    }
+  }
+
+  return null;
+}
+
+async function getStoredDefaultModel() {
   const { data, error } = await supabaseAdmin
     .from('ai_models')
     .select('*')
     .eq('is_default', true)
     .maybeSingle();
   if (error) throw error;
-  return getJoinedModel((data as ModelRow | null) || null);
+  return (data as ModelRow | null) || null;
+}
+
+async function getDefaultModel(configOverride?: GlobalConfig | null) {
+  const config = configOverride || await loadGlobalConfig();
+  const configuredAlias = normalizeAlias(config.defaultModelAlias || DEFAULT_GLOBAL_CONFIG.defaultModelAlias, '');
+
+  if (configuredAlias) {
+    const configured = await getEnabledModelByAlias(configuredAlias);
+    if (configured) return configured;
+  }
+
+  const storedDefault = await getJoinedModel(await getStoredDefaultModel());
+  if (storedDefault && storedDefault.enabled && storedDefault.service.enabled) {
+    return storedDefault;
+  }
+
+  const fallback = await getFirstEnabledModel();
+  if (!fallback) {
+    return null;
+  }
+
+  if (configuredAlias !== fallback.alias) {
+    await saveGlobalConfig({
+      ...config,
+      defaultModelAlias: fallback.alias,
+    });
+  }
+
+  if (!storedDefault || storedDefault.id !== fallback.id) {
+    await syncDefaultModelSelection(fallback.alias);
+  }
+
+  return fallback;
 }
 
 async function getEnabledModelByAlias(alias: string) {
@@ -580,8 +977,29 @@ async function clearDefaultModels() {
   const { error } = await supabaseAdmin
     .from('ai_models')
     .update({ is_default: false })
-    .neq('id', '');
+    .eq('is_default', true);
   if (error) throw error;
+}
+
+async function syncDefaultModelSelection(defaultAlias: string) {
+  const nextAlias = normalizeAlias(defaultAlias, '');
+  if (!nextAlias) return null;
+
+  const model = await getEnabledModelByAlias(nextAlias);
+  if (!model) return null;
+
+  await clearDefaultModels();
+
+  const { error } = await supabaseAdmin
+    .from('ai_models')
+    .update({
+      is_default: true,
+      updated_at: createIsoTimestamp(),
+    })
+    .eq('id', model.id);
+  if (error) throw error;
+
+  return model;
 }
 
 async function chooseFallbackDefaultModel(excludedModelId?: string) {
@@ -628,6 +1046,10 @@ function mapProfile(profile: ProfileRow) {
     avatarUrl: profile.avatar_url,
     role: profile.role,
     isInvisible: profile.is_invisible,
+    isBanned: !!profile.is_banned,
+    bannedReason: profile.banned_reason || '',
+    isMuted: !!profile.is_muted,
+    mutedReason: profile.muted_reason || '',
   };
 }
 
@@ -647,6 +1069,322 @@ function mapMessage(row: MessageRow) {
   };
 }
 
+async function getAdminUsers(search = '') {
+  let query = supabaseAdmin
+    .from('profiles')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  const keyword = String(search || '').trim();
+  if (keyword) {
+    query = query.or(`email.ilike.%${keyword}%,display_name.ilike.%${keyword}%`);
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+
+  const profiles = (data || []) as ProfileRow[];
+  const userIds = profiles.map((profile) => profile.id);
+
+  let conversations: ConversationRow[] = [];
+  let messages: MessageRow[] = [];
+
+  if (userIds.length > 0) {
+    const [{ data: conversationsData, error: conversationsError }, { data: messagesData, error: messagesError }] = await Promise.all([
+      supabaseAdmin
+        .from('conversations')
+        .select('*')
+        .in('owner_id', userIds),
+      supabaseAdmin
+        .from('messages')
+        .select('*')
+        .in('sender_user_id', userIds),
+    ]);
+
+    if (conversationsError) throw conversationsError;
+    if (messagesError) throw messagesError;
+
+    conversations = (conversationsData || []) as ConversationRow[];
+    messages = (messagesData || []) as MessageRow[];
+  }
+
+  return profiles.map((profile) => {
+    const userMessages = messages.filter((message) => message.sender_user_id === profile.id);
+    return {
+      ...mapProfile(profile),
+      conversationCount: conversations.filter((conversation) => conversation.owner_id === profile.id).length,
+      messageCount: userMessages.length,
+      lastSeenAt: userMessages[userMessages.length - 1]?.created_at || null,
+      createdAt: profile.created_at,
+    } satisfies AdminUserSummary;
+  });
+}
+
+async function updateAdminUser(
+  userId: string,
+  patch: Partial<Pick<ProfileRow, 'role' | 'is_invisible' | 'display_name' | 'is_banned' | 'banned_reason' | 'is_muted' | 'muted_reason'>>,
+  currentProfile?: Partial<ProfileRow> | null,
+) {
+  const nextPatch: Record<string, any> = {};
+  const supportsBanFields = !!currentProfile && 'is_banned' in currentProfile && 'banned_reason' in currentProfile;
+  const supportsMuteFields = !!currentProfile && 'is_muted' in currentProfile && 'muted_reason' in currentProfile;
+
+  if (patch.role) {
+    nextPatch.role = patch.role;
+  }
+  if (typeof patch.is_invisible === 'boolean') {
+    nextPatch.is_invisible = patch.is_invisible;
+  }
+  if (typeof patch.display_name === 'string') {
+    nextPatch.display_name = normalizeSenderName(patch.display_name) || '新用户';
+  }
+  if (supportsBanFields && typeof patch.is_banned === 'boolean') {
+    nextPatch.is_banned = patch.is_banned;
+  }
+  if (supportsBanFields && typeof patch.banned_reason === 'string') {
+    nextPatch.banned_reason = patch.banned_reason.trim();
+  }
+  if (supportsMuteFields && typeof patch.is_muted === 'boolean') {
+    nextPatch.is_muted = patch.is_muted;
+  }
+  if (supportsMuteFields && typeof patch.muted_reason === 'string') {
+    nextPatch.muted_reason = patch.muted_reason.trim();
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from('profiles')
+    .update({
+      ...nextPatch,
+      updated_at: createIsoTimestamp(),
+    })
+    .eq('id', userId)
+    .select('*')
+    .single();
+
+  if (error || !data) throw error || new Error('更新用户失败');
+  return data as ProfileRow;
+}
+
+async function getAdminMessages(filters: {
+  search?: string;
+  scope?: 'public' | 'private' | 'all';
+  senderType?: 'user' | 'ai' | 'system' | 'all';
+}) {
+  let query = supabaseAdmin
+    .from('messages')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (filters.scope && filters.scope !== 'all') {
+    query = query.eq('conversation_scope', filters.scope);
+  }
+  if (filters.senderType && filters.senderType !== 'all') {
+    query = query.eq('sender_type', filters.senderType);
+  }
+  if (filters.search?.trim()) {
+    query = query.ilike('content', `%${filters.search.trim()}%`);
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+
+  const rows = (data || []) as MessageRow[];
+  const conversationIds = [...new Set(rows.map((row) => row.conversation_id))];
+  const ownerIds = [...new Set(rows.map((row) => row.sender_user_id).filter(Boolean) as string[])];
+
+  let conversations: ConversationRow[] = [];
+  let owners: ProfileRow[] = [];
+
+  if (conversationIds.length > 0) {
+    const { data: conversationRows, error: conversationError } = await supabaseAdmin
+      .from('conversations')
+      .select('*')
+      .in('id', conversationIds);
+    if (conversationError) throw conversationError;
+    conversations = (conversationRows || []) as ConversationRow[];
+  }
+
+  const allOwnerIds = [...new Set([
+    ...ownerIds,
+    ...conversations.map((conversation) => conversation.owner_id).filter(Boolean) as string[],
+  ])];
+
+  if (allOwnerIds.length > 0) {
+    const { data: ownerRows, error: ownerError } = await supabaseAdmin
+      .from('profiles')
+      .select('*')
+      .in('id', allOwnerIds);
+    if (ownerError) throw ownerError;
+    owners = (ownerRows || []) as ProfileRow[];
+  }
+
+  const conversationMap = new Map(conversations.map((conversation) => [conversation.id, conversation]));
+  const ownerMap = new Map(owners.map((owner) => [owner.id, owner]));
+
+  return rows.map((row) => {
+    const conversation = conversationMap.get(row.conversation_id);
+    const owner = conversation?.owner_id ? ownerMap.get(conversation.owner_id) : undefined;
+    return {
+      ...mapMessage(row),
+      conversationTitle: conversation?.title || (row.conversation_scope === 'public' ? '世界大厅' : '私有会话'),
+      ownerId: conversation?.owner_id || null,
+      ownerEmail: owner?.email || '',
+    } satisfies AdminMessageSummary;
+  });
+}
+
+async function updateAdminMessage(messageId: string, content: string) {
+  const { data, error } = await supabaseAdmin
+    .from('messages')
+    .update({
+      content: filter.filter(String(content || '')),
+      is_streaming: false,
+    })
+    .eq('id', messageId)
+    .select('*')
+    .single();
+
+  if (error || !data) throw error || new Error('更新消息失败');
+  return data as MessageRow;
+}
+
+async function deleteAdminMessage(messageId: string) {
+  const { data, error } = await supabaseAdmin
+    .from('messages')
+    .delete()
+    .eq('id', messageId)
+    .select('*')
+    .maybeSingle();
+
+  if (error) throw error;
+  return (data as MessageRow | null) || null;
+}
+
+async function bulkDeleteAdminMessages(messageIds: string[]) {
+  if (messageIds.length === 0) return 0;
+  const { data, error } = await supabaseAdmin
+    .from('messages')
+    .delete()
+    .in('id', messageIds)
+    .select('id');
+  if (error) throw error;
+  return (data || []).length;
+}
+
+async function clearPublicLobbyMessages() {
+  const { data, error } = await supabaseAdmin
+    .from('messages')
+    .delete()
+    .eq('conversation_id', 'public-lobby')
+    .select('id');
+  if (error) throw error;
+
+  await touchConversation('public-lobby');
+  return (data || []).length;
+}
+
+async function getAdminConversationAudits(filters: {
+  search?: string;
+  scope?: 'public' | 'private' | 'all';
+}) {
+  let query = supabaseAdmin
+    .from('conversations')
+    .select('*')
+    .order('updated_at', { ascending: false })
+    .limit(100);
+
+  if (filters.scope && filters.scope !== 'all') {
+    query = query.eq('scope', filters.scope);
+  }
+  if (filters.search?.trim()) {
+    const keyword = filters.search.trim();
+    query = query.or(`title.ilike.%${keyword}%,description.ilike.%${keyword}%`);
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+
+  const conversations = (data || []) as ConversationRow[];
+  const conversationIds = conversations.map((conversation) => conversation.id);
+  const ownerIds = [...new Set(conversations.map((conversation) => conversation.owner_id).filter(Boolean) as string[])];
+
+  let messages: MessageRow[] = [];
+  let owners: ProfileRow[] = [];
+
+  if (conversationIds.length > 0) {
+    const { data: messageRows, error: messageError } = await supabaseAdmin
+      .from('messages')
+      .select('*')
+      .in('conversation_id', conversationIds)
+      .order('created_at', { ascending: true });
+    if (messageError) throw messageError;
+    messages = (messageRows || []) as MessageRow[];
+  }
+
+  if (ownerIds.length > 0) {
+    const { data: ownerRows, error: ownerError } = await supabaseAdmin
+      .from('profiles')
+      .select('*')
+      .in('id', ownerIds);
+    if (ownerError) throw ownerError;
+    owners = (ownerRows || []) as ProfileRow[];
+  }
+
+  const ownerMap = new Map(owners.map((owner) => [owner.id, owner]));
+
+  return conversations.map((conversation) => {
+    const conversationMessages = messages.filter((message) => message.conversation_id === conversation.id);
+    const lastMessage = conversationMessages[conversationMessages.length - 1];
+    const owner = conversation.owner_id ? ownerMap.get(conversation.owner_id) : undefined;
+    return {
+      id: conversation.id,
+      title: conversation.title,
+      scope: conversation.scope,
+      ownerId: conversation.owner_id,
+      ownerEmail: owner?.email || '',
+      description: conversation.description || '',
+      messageCount: conversationMessages.length,
+      lastMessage: getConversationPreview(lastMessage || {}),
+      updatedAt: conversation.updated_at,
+      createdAt: conversation.created_at,
+    } satisfies AdminConversationSummary;
+  });
+}
+
+async function getAdminConversationAuditDetail(conversationId: string) {
+  const conversation = await getConversationById(conversationId);
+  if (!conversation) return null;
+
+  let ownerEmail = '';
+  if (conversation.owner_id) {
+    const { data: ownerRow, error: ownerError } = await supabaseAdmin
+      .from('profiles')
+      .select('*')
+      .eq('id', conversation.owner_id)
+      .maybeSingle();
+    if (ownerError) throw ownerError;
+    ownerEmail = (ownerRow as ProfileRow | null)?.email || '';
+  }
+
+  const messageRows = await getConversationMessages(conversationId);
+  return {
+    conversation: {
+      id: conversation.id,
+      title: conversation.title,
+      scope: conversation.scope,
+      ownerId: conversation.owner_id,
+      ownerEmail,
+      description: conversation.description || '',
+      messageCount: messageRows.length,
+      lastMessage: getConversationPreview(messageRows[messageRows.length - 1] || {}),
+      updatedAt: conversation.updated_at,
+      createdAt: conversation.created_at,
+    } satisfies AdminConversationSummary,
+    messages: messageRows.map(mapMessage),
+  };
+}
+
 async function getConversationById(conversationId: string) {
   const { data, error } = await supabaseAdmin
     .from('conversations')
@@ -655,6 +1393,16 @@ async function getConversationById(conversationId: string) {
     .maybeSingle();
   if (error) throw error;
   return (data as ConversationRow | null) || null;
+}
+
+async function getProfileById(profileId: string) {
+  const { data, error } = await supabaseAdmin
+    .from('profiles')
+    .select('*')
+    .eq('id', profileId)
+    .maybeSingle();
+  if (error) throw error;
+  return (data as ProfileRow | null) || null;
 }
 
 async function getConversationMessages(conversationId: string) {
@@ -725,14 +1473,35 @@ async function getConversationOverview(ownerId?: string | null) {
       .order('updated_at', { ascending: false });
     if (error) throw error;
 
-    for (const conversation of (privateRows || []) as ConversationRow[]) {
-      const messages = await getConversationMessages(conversation.id);
-      privateConversations.push(buildConversationRecord(conversation, messages));
+    const conversations = (privateRows || []) as ConversationRow[];
+    const conversationIds = conversations.map((conversation) => conversation.id);
+    const messagesByConversation = new Map<string, MessageRow[]>();
+
+    if (conversationIds.length) {
+      const { data: messageRows, error: messageError } = await supabaseAdmin
+        .from('messages')
+        .select('*')
+        .in('conversation_id', conversationIds)
+        .order('created_at', { ascending: true });
+      if (messageError) throw messageError;
+
+      for (const row of (messageRows || []) as MessageRow[]) {
+        const existing = messagesByConversation.get(row.conversation_id) || [];
+        existing.push(row);
+        messagesByConversation.set(row.conversation_id, existing);
+      }
+    }
+
+    for (const conversation of conversations) {
+      privateConversations.push(
+        buildConversationRecord(conversation, messagesByConversation.get(conversation.id) || []),
+      );
     }
   }
 
   return {
     publicConversation: buildConversationRecord(publicConversation, publicMessages),
+    publicMessages: publicMessages.map(mapMessage),
     privateConversations,
   };
 }
@@ -915,19 +1684,26 @@ async function resolveMentionedModel(rawContent: string) {
   if (!mention) return null;
 
   const config = await loadGlobalConfig();
-  const token = String(mention[1] || '').trim().toLowerCase();
+  const rawToken = String(mention[1] || '').trim();
+  const token = rawToken.toLowerCase();
   const alias = normalizeAlias(mention[1], '');
+  const normalizedTriggerToken = normalizeAlias(config.triggerPrefix || DEFAULT_GLOBAL_CONFIG.triggerPrefix, '');
+  const rawTriggerToken = String(config.triggerPrefix || DEFAULT_GLOBAL_CONFIG.triggerPrefix)
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
   const defaultTokens = new Set([
-    normalizeAlias(config.triggerPrefix || 'ai', 'ai'),
-    String(config.triggerPrefix || '@AI').trim().replace(/^@+/, '').toLowerCase(),
+    normalizedTriggerToken,
+    rawTriggerToken,
     'ai',
     'ai助手',
     '星灵',
     '惊蛰',
+    '惊蛰ai',
   ]);
 
   if (defaultTokens.has(token) || (alias && defaultTokens.has(alias))) {
-    return getDefaultModel();
+    return getDefaultModel(config);
   }
 
   if (!alias) return null;
@@ -984,6 +1760,7 @@ app.get('/api/conversations/:id', hydrateOptionalUserAuth, async (req: Authentic
 
 app.post('/api/auth/register', async (req, res) => {
   try {
+    const clientIp = getClientIp(req);
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     const displayName = normalizeSenderName(String(req.body?.displayName || '').trim())
@@ -997,6 +1774,12 @@ app.post('/api/auth/register', async (req, res) => {
 
     if (password.length < 6) {
       res.status(400).json({ ok: false, error: '密码至少需要 6 位' });
+      return;
+    }
+
+    const limitedReason = isRegisterRateLimited(clientIp, email);
+    if (limitedReason) {
+      res.status(429).json({ ok: false, error: limitedReason });
       return;
     }
 
@@ -1097,6 +1880,7 @@ app.put('/api/admin/config', async (req, res) => {
       defaultModelAlias: normalizeAlias(body.defaultModelAlias ?? current.defaultModelAlias, current.defaultModelAlias),
     };
     await saveGlobalConfig(next);
+    await syncDefaultModelSelection(next.defaultModelAlias);
     res.json({ ok: true, data: await getAdminPayload() });
   } catch (error: any) {
     res.status(400).json({ ok: false, error: error?.message || '保存全局设置失败' });
@@ -1140,7 +1924,7 @@ app.put('/api/admin/services/:id', async (req, res) => {
       alias: normalizeAlias(body.alias ?? current.alias, current.alias),
       name: String(body.name ?? current.name).trim(),
       provider: String(body.provider ?? current.provider).trim(),
-      api_key: body.apiKey && !String(body.apiKey).startsWith('***') ? String(body.apiKey) : current.api_key,
+      api_key: body.apiKey && !isMaskedApiKeyValue(body.apiKey) ? String(body.apiKey) : current.api_key,
       base_url: String(body.baseURL ?? current.base_url).trim(),
       enabled: body.enabled !== false,
       updated_at: createIsoTimestamp(),
@@ -1166,7 +1950,8 @@ app.post('/api/admin/services/:id/check', async (req, res) => {
       return;
     }
 
-    const client = createOpenAICompatibleClient(service);
+    const draftService = mergeServiceDraft(service, req.body || {});
+    const client = createOpenAICompatibleClient(draftService);
     const models = await client.models.list();
 
     res.json({
@@ -1187,23 +1972,32 @@ app.post('/api/admin/services/:id/load-models', async (req, res) => {
       return;
     }
 
-    const client = createOpenAICompatibleClient(service);
+    const draftService = mergeServiceDraft(service, req.body || {});
+    const client = createOpenAICompatibleClient(draftService);
     const models = await client.models.list();
-    const items = Array.isArray(models.data) ? models.data : [];
-    const { data: existingRows, error: existingError } = await supabaseAdmin
-      .from('ai_models')
-      .select('*')
-      .eq('service_id', service.id);
-    if (existingError) throw existingError;
+    const remoteNames = extractRemoteModelNames(models);
+    const existingRows = await getServiceModelRows(service.id);
+    const remoteOptions = buildRemoteModelOptions(remoteNames, existingRows);
+    const selectedNames: string[] = Array.isArray(req.body?.modelIds)
+      ? req.body.modelIds.map((item: any) => String(item || '').trim()).filter(Boolean)
+      : [];
 
-    const existingByName = new Set(
-      ((existingRows || []) as ModelRow[]).map((model) => String(model.name || '').toLowerCase()),
-    );
+    if (selectedNames.length === 0) {
+      res.json({
+        ok: true,
+        models: remoteOptions,
+      });
+      return;
+    }
+
+    const requestedNameSet = new Set(selectedNames.map((name) => name.toLowerCase()));
+    const selectedRemoteNames = remoteOptions
+      .map((item) => item.id)
+      .filter((name) => requestedNameSet.has(name.toLowerCase()));
+    const existingByName = new Set(existingRows.map((model) => String(model.name || '').toLowerCase()));
 
     const now = createIsoTimestamp();
-    const inserts = items
-      .map((item: any) => String(item.id || '').trim())
-      .filter(Boolean)
+    const inserts = selectedRemoteNames
       .filter((name) => !existingByName.has(name.toLowerCase()))
       .map((name) => ({
         id: randomUUID(),
@@ -1221,7 +2015,12 @@ app.post('/api/admin/services/:id/load-models', async (req, res) => {
       if (error) throw error;
     }
 
-    res.json({ ok: true, data: await getAdminPayload(), loaded: inserts.length });
+    res.json({
+      ok: true,
+      data: await getAdminPayload(),
+      loaded: inserts.length,
+      skipped: selectedRemoteNames.length - inserts.length,
+    });
   } catch (error: any) {
     res.status(400).json({ ok: false, error: error?.message || '加载模型失败' });
   }
@@ -1310,6 +2109,42 @@ app.put('/api/admin/models/:id', async (req, res) => {
   }
 });
 
+app.post('/api/admin/models/:id/test', async (req, res) => {
+  try {
+    const model = await getJoinedModel(await getModelById(req.params.id));
+    if (!model) {
+      res.status(404).json({ ok: false, error: '模型不存在' });
+      return;
+    }
+
+    const client = createOpenAICompatibleClient(model.service);
+    await client.chat.completions.create({
+      model: model.name,
+      temperature: 0,
+      stream: false,
+      messages: [
+        {
+          role: 'user',
+          content: 'Reply with OK only.',
+        },
+      ],
+      max_tokens: 8,
+    });
+
+    res.json({
+      ok: true,
+      message: '模型测试成功',
+      model: {
+        id: model.id,
+        name: model.name,
+        alias: model.alias,
+      },
+    });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '模型测试失败' });
+  }
+});
+
 app.delete('/api/admin/models/:id', async (req, res) => {
   try {
     const current = await getModelById(req.params.id);
@@ -1331,6 +2166,158 @@ app.delete('/api/admin/models/:id', async (req, res) => {
     res.json({ ok: true, data: await getAdminPayload() });
   } catch (error: any) {
     res.status(400).json({ ok: false, error: error?.message || '删除模型失败' });
+  }
+});
+
+app.get('/api/admin/users', async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    res.json({
+      ok: true,
+      users: await getAdminUsers(search),
+    });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '加载用户失败' });
+  }
+});
+
+app.put('/api/admin/users/:id', async (req, res) => {
+  try {
+    const current = await supabaseAdmin
+      .from('profiles')
+      .select('*')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (current.error) throw current.error;
+    if (!current.data) {
+      res.status(404).json({ ok: false, error: '用户不存在' });
+      return;
+    }
+
+    const body = req.body || {};
+    const updated = await updateAdminUser(String(req.params.id), {
+      role: body.role === 'admin' ? 'admin' : 'user',
+      is_invisible: !!body.isInvisible,
+      display_name: String(body.displayName ?? current.data.display_name),
+      is_banned: !!body.isBanned,
+      banned_reason: String(body.bannedReason || ''),
+      is_muted: !!body.isMuted,
+      muted_reason: String(body.mutedReason || ''),
+    }, current.data as Partial<ProfileRow>);
+
+    if (String(current.data.display_name || '') !== String(updated.display_name || '')) {
+      const { error: messageError } = await supabaseAdmin
+        .from('messages')
+        .update({
+          sender_name: updated.display_name,
+          sender_avatar: updated.avatar_url || '',
+        })
+        .eq('sender_user_id', updated.id)
+        .eq('sender_type', 'user');
+      if (messageError) throw messageError;
+    }
+
+    res.json({
+      ok: true,
+      user: {
+        ...mapProfile(updated),
+        createdAt: updated.created_at,
+      },
+    });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '更新用户失败' });
+  }
+});
+
+app.get('/api/admin/messages', async (req, res) => {
+  try {
+    res.json({
+      ok: true,
+      messages: await getAdminMessages({
+        search: String(req.query.search || '').trim(),
+        scope: (['public', 'private', 'all'].includes(String(req.query.scope || 'all')) ? String(req.query.scope || 'all') : 'all') as 'public' | 'private' | 'all',
+        senderType: (['user', 'ai', 'system', 'all'].includes(String(req.query.senderType || 'all')) ? String(req.query.senderType || 'all') : 'all') as 'user' | 'ai' | 'system' | 'all',
+      }),
+    });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '加载消息失败' });
+  }
+});
+
+app.post('/api/admin/messages/bulk-delete', async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ ok: false, error: '请选择至少一条消息' });
+      return;
+    }
+
+    const deleted = await bulkDeleteAdminMessages(ids);
+    res.json({ ok: true, deleted });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '批量删除消息失败' });
+  }
+});
+
+app.post('/api/admin/messages/clear-public', async (_req, res) => {
+  try {
+    const deleted = await clearPublicLobbyMessages();
+    res.json({ ok: true, deleted });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '清空世界大厅消息失败' });
+  }
+});
+
+app.put('/api/admin/messages/:id', async (req, res) => {
+  try {
+    const content = String(req.body?.content || '');
+    if (!content.trim()) {
+      res.status(400).json({ ok: false, error: '消息内容不能为空' });
+      return;
+    }
+
+    const updated = await updateAdminMessage(String(req.params.id), content);
+    res.json({ ok: true, message: mapMessage(updated) });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '更新消息失败' });
+  }
+});
+
+app.delete('/api/admin/messages/:id', async (req, res) => {
+  try {
+    await deleteAdminMessage(String(req.params.id));
+    res.json({ ok: true });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '删除消息失败' });
+  }
+});
+
+app.get('/api/admin/conversations', async (req, res) => {
+  try {
+    res.json({
+      ok: true,
+      conversations: await getAdminConversationAudits({
+        search: String(req.query.search || '').trim(),
+        scope: (['public', 'private', 'all'].includes(String(req.query.scope || 'all')) ? String(req.query.scope || 'all') : 'all') as 'public' | 'private' | 'all',
+      }),
+    });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '加载会话审计失败' });
+  }
+});
+
+app.get('/api/admin/conversations/:id/messages', async (req, res) => {
+  try {
+    const detail = await getAdminConversationAuditDetail(String(req.params.id || '').trim());
+    if (!detail) {
+      res.status(404).json({ ok: false, error: '会话不存在' });
+      return;
+    }
+    res.json({ ok: true, ...detail });
+  } catch (error: any) {
+    res.status(400).json({ ok: false, error: error?.message || '加载会话审计详情失败' });
   }
 });
 
@@ -1376,21 +2363,25 @@ async function streamAiReply(options: {
   cfg: GlobalConfig;
   targetModel: JoinedModel;
   aiMsgId: string;
+  clientRequestId?: string;
   contextMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   replaceExisting?: boolean;
   existingMessage?: ReturnType<typeof mapMessage>;
+  emitPlaceholder?: boolean;
 }) {
   const {
     conversation,
     cfg,
     targetModel,
     aiMsgId,
+    clientRequestId,
     contextMessages,
     replaceExisting = false,
     existingMessage,
+    emitPlaceholder = true,
   } = options;
 
-  if (!replaceExisting) {
+  if (!replaceExisting && emitPlaceholder) {
     emitToConversation(conversation, 'server_broadcast_message', {
       id: aiMsgId,
       conversationId: conversation.id,
@@ -1402,6 +2393,7 @@ async function streamAiReply(options: {
       content: '',
       timestamp: Date.now(),
       isStreaming: true,
+      clientRequestId,
     });
   } else {
     emitToConversation(conversation, 'ai_stream_chunk', {
@@ -1526,6 +2518,11 @@ io.use(async (socket, next) => {
       next(new Error('登录状态已失效'));
       return;
     }
+    const accessError = getProfileAccessError(auth.profile, 'auth');
+    if (accessError) {
+      next(new Error(accessError));
+      return;
+    }
 
     const authedSocket = socket as SocketWithAuth;
     authedSocket.data.authUser = auth.user;
@@ -1541,6 +2538,7 @@ io.on('connection', (socket) => {
   const authUser = authedSocket.data.authUser;
   const profile = authedSocket.data.authProfile;
   const guestIdentity = authedSocket.data.guestIdentity;
+  const senderIp = getSocketIp(socket);
   const senderState = authUser && profile
     ? {
         senderId: authUser.id,
@@ -1564,6 +2562,18 @@ io.on('connection', (socket) => {
 
   socket.on('client_send_message', async (data) => {
     try {
+      const clientRequestId = String(data?.clientRequestId || '').trim() || undefined;
+      const latestProfile = authUser ? await getProfileById(authUser.id) : profile;
+      const messageAccessError = getProfileAccessError(latestProfile, 'message');
+      if (messageAccessError) {
+        socket.emit('send_blocked', {
+          word: '',
+          reason: messageAccessError,
+          clientRequestId,
+        });
+        return;
+      }
+
       const rawContent = String(data?.content || '');
       const conversationId = String(data?.conversationId || '').trim() || 'public-lobby';
       const conversation = await getConversationById(conversationId);
@@ -1575,22 +2585,26 @@ io.on('connection', (socket) => {
         socket.emit('send_blocked', {
           word: blockedWord,
           reason: `内容包含违禁词“${blockedWord}”`,
+          clientRequestId,
         });
         return;
       }
 
       const cleanContent = filter.filter(rawContent);
+      const activeSenderName = authUser && latestProfile ? latestProfile.display_name : senderState.senderName;
+      const activeSenderAvatar = authUser && latestProfile ? latestProfile.avatar_url : (senderState.senderAvatar || '');
       const newMessage = {
         id: uuidv4(),
         conversationId: conversation.id,
         conversationScope: conversation.scope,
         senderId: senderState.senderId,
         senderType: 'user' as const,
-        senderName: senderState.senderName,
-        senderAvatar: senderState.senderAvatar || '',
+        senderName: activeSenderName,
+        senderAvatar: activeSenderAvatar,
         content: cleanContent,
         timestamp: Date.now(),
         isStreaming: false,
+        clientRequestId,
         attachment: data?.attachment || undefined,
       };
 
@@ -1603,19 +2617,74 @@ io.on('connection', (socket) => {
         ? await getDefaultModel()
         : (cfg.enabled ? await resolveMentionedModel(rawContent) : null);
 
-      if (targetModel) {
-        await streamAiReply({
-          conversation,
-          cfg,
-          targetModel,
-          aiMsgId: uuidv4(),
-          contextMessages: [
-            { role: 'system', content: cfg.systemPrompt || DEFAULT_GLOBAL_CONFIG.systemPrompt },
-            ...(conversation.scope === 'public'
-              ? await buildPublicAiMessages(conversation.id)
-              : await buildPrivateAiMessages(conversation.id)),
-          ],
+      if (conversation.scope === 'private' && !targetModel) {
+        socket.emit('send_blocked', {
+          word: '',
+          reason: '当前没有可用的默认模型，请先到后台启用并设置默认模型。',
+          clientRequestId,
         });
+        return;
+      }
+
+      if (targetModel) {
+        const isGuest = !authUser;
+        const senderQuotaKey = isGuest ? `guest:${senderState.senderId}` : `user:${authUser.id}`;
+        const quota = getAiQuotaDecision({
+          isGuest,
+          senderKey: senderQuotaKey,
+          ip: senderIp,
+        });
+        if (!quota.allowed) {
+          socket.emit('send_blocked', {
+            word: '',
+            reason: quota.reason,
+            clientRequestId,
+          });
+          return;
+        }
+
+        if (!tryAcquireActiveGenerationSlot(senderQuotaKey)) {
+          socket.emit('send_blocked', {
+            word: '',
+            reason: '你还有一个 AI 回复正在生成，请稍等当前回复完成后再试。',
+            clientRequestId,
+          });
+          return;
+        }
+
+        try {
+          const aiMsgId = uuidv4();
+          emitToConversation(conversation, 'server_broadcast_message', {
+            id: aiMsgId,
+            clientRequestId,
+            conversationId: conversation.id,
+            conversationScope: conversation.scope,
+            senderId: `ai:${targetModel.id}`,
+            senderType: 'ai',
+            senderName: '惊蛰 [AI]',
+            senderAvatar: '',
+            content: '',
+            timestamp: Date.now(),
+            isStreaming: true,
+          });
+
+          await streamAiReply({
+            conversation,
+            cfg,
+            targetModel,
+            aiMsgId,
+            clientRequestId,
+            contextMessages: [
+              { role: 'system', content: cfg.systemPrompt || DEFAULT_GLOBAL_CONFIG.systemPrompt },
+              ...(conversation.scope === 'public'
+                ? await buildPublicAiMessages(conversation.id)
+                : await buildPrivateAiMessages(conversation.id)),
+            ],
+            emitPlaceholder: false,
+          });
+        } finally {
+          releaseActiveGenerationSlot(senderQuotaKey);
+        }
       }
     } catch (error) {
       console.error('send message error:', error);
@@ -1624,6 +2693,16 @@ io.on('connection', (socket) => {
 
   socket.on('client_regenerate_ai_message', async (data) => {
     try {
+      const latestProfile = authUser ? await getProfileById(authUser.id) : profile;
+      const messageAccessError = getProfileAccessError(latestProfile, 'message');
+      if (messageAccessError) {
+        socket.emit('send_blocked', {
+          word: '',
+          reason: messageAccessError,
+        });
+        return;
+      }
+
       const conversationId = String(data?.conversationId || '').trim();
       const targetMessageId = String(data?.messageId || '').trim();
       if (!conversationId || !targetMessageId) return;
@@ -1645,18 +2724,44 @@ io.on('connection', (socket) => {
       const targetModel = await getDefaultModel();
       if (!targetModel) return;
 
-      await streamAiReply({
-        conversation,
-        cfg,
-        targetModel,
-        aiMsgId: targetMessage.id,
-        replaceExisting: true,
-        existingMessage: targetMessage,
-        contextMessages: [
-          { role: 'system', content: cfg.systemPrompt || DEFAULT_GLOBAL_CONFIG.systemPrompt },
-          ...await buildPrivateAiMessages(conversation.id, targetMessage.id),
-        ],
+      const senderQuotaKey = `user:${authUser.id}`;
+      const quota = getAiQuotaDecision({
+        isGuest: false,
+        senderKey: senderQuotaKey,
+        ip: senderIp,
       });
+      if (!quota.allowed) {
+        socket.emit('send_blocked', {
+          word: '',
+          reason: quota.reason,
+        });
+        return;
+      }
+
+      if (!tryAcquireActiveGenerationSlot(senderQuotaKey)) {
+        socket.emit('send_blocked', {
+          word: '',
+          reason: '你还有一个 AI 回复正在生成，请稍等当前回复完成后再试。',
+        });
+        return;
+      }
+
+      try {
+        await streamAiReply({
+          conversation,
+          cfg,
+          targetModel,
+          aiMsgId: targetMessage.id,
+          replaceExisting: true,
+          existingMessage: targetMessage,
+          contextMessages: [
+            { role: 'system', content: cfg.systemPrompt || DEFAULT_GLOBAL_CONFIG.systemPrompt },
+            ...await buildPrivateAiMessages(conversation.id, targetMessage.id),
+          ],
+        });
+      } finally {
+        releaseActiveGenerationSlot(senderQuotaKey);
+      }
     } catch (error) {
       console.error('regenerate ai message error:', error);
     }
@@ -1665,8 +2770,12 @@ io.on('connection', (socket) => {
   socket.on('client_update_profile', async (data) => {
     try {
       if (!authUser || !profile) return;
+      const latestProfile = await getProfileById(authUser.id);
+      if (!latestProfile) return;
+      const accessError = getProfileAccessError(latestProfile, 'auth');
+      if (accessError) return;
 
-      const nextName = normalizeSenderName(String(data?.senderName || '').trim()) || profile.display_name;
+      const nextName = normalizeSenderName(String(data?.senderName || '').trim()) || latestProfile.display_name;
       const nextAvatar = String(data?.senderAvatar || '').trim();
       const nextInvisible = !!data?.isInvisible;
 
@@ -1718,6 +2827,7 @@ io.on('connection', (socket) => {
 const PORT = process.env.PORT || 3001;
 
 async function start() {
+  validateSecurityConfig();
   await ensureBaseData();
   httpServer.listen(PORT, () => {
     console.log(`Server is running on http://localhost:${PORT}`);

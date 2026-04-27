@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AtSign, Menu, Paperclip, Send, Smile, Users, User, Bot } from 'lucide-react';
 import { useChatStore } from '@/store/useChatStore';
 import { useSocket } from '@/hooks/useSocket';
-import { MessageItem, TypingIndicator } from './MessageItems';
+import { MessageItem } from './MessageItems';
 import { Attachment, Conversation, Message } from '@shared/types/chat';
 import { fetchConversationDetail } from '@/lib/backend';
 import { uploadUserAsset } from '@/lib/auth';
@@ -21,11 +21,11 @@ const ALL_EMOJIS = [
   '👍', '👎', '👏', '🙏', '🤝', '👌', '✌️', '🤞', '💪', '👀',
   '❤️', '💛', '🔥', '✨', '🎉', '🎈', '🌈', '☕', '🌞', '🍀',
 ];
-const PUBLIC_AI_PREFIX = '@惊蛰 ';
+const PUBLIC_AI_PREFIX = '@惊蛰AI ';
 
 function normalizePublicAiPrompt(content: string) {
   return String(content || '')
-    .replace(/^@惊蛰\s*/, '')
+    .replace(/^@(惊蛰AI|惊蛰)\s*/i, '')
     .trimStart();
 }
 
@@ -81,11 +81,12 @@ export const ChatArea = () => {
     ? publicConversation
     : privateConversations.find((conversation) => conversation.id === activeConversationId) || null;
   const displayedMessages = messagesByConversation[activeConversationId] || [];
+  const currentConversationMessages = currentConversation ? messagesByConversation[currentConversation.id] : undefined;
   const isPublicAiMode = activeScope === 'public' && inputValue.startsWith(PUBLIC_AI_PREFIX);
 
   useEffect(() => {
     if (!currentConversation) return;
-    if (messagesByConversation[currentConversation.id]) return;
+    if (currentConversationMessages) return;
 
     let cancelled = false;
     fetchConversationDetail(currentConversation.id)
@@ -100,7 +101,7 @@ export const ChatArea = () => {
     return () => {
       cancelled = true;
     };
-  }, [currentConversation, messagesByConversation, setConversationMessages]);
+  }, [currentConversation, currentConversationMessages, setConversationMessages]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -174,7 +175,12 @@ export const ChatArea = () => {
       setGuestAiUsage(consumeGuestAiUsage());
     }
 
-    sendMessage(currentConversation.id, inputValue.trim(), pendingAttachment || undefined);
+    sendMessage(
+      currentConversation.id,
+      inputValue.trim(),
+      pendingAttachment || undefined,
+      { expectAi: activeScope === 'private' || (activeScope === 'public' && isPublicAiMode) },
+    );
     setInputValue('');
     setPendingAttachment(null);
     setIsEmojiOpen(false);
@@ -233,16 +239,27 @@ export const ChatArea = () => {
   const handleTogglePublicAi = () => {
     if (activeScope !== 'public') return;
 
+    let shouldPlaceCursorAfterPrefix = false;
+
     setInputValue((current) => {
       if (current.startsWith(PUBLIC_AI_PREFIX)) {
         return normalizePublicAiPrompt(current);
       }
 
+      shouldPlaceCursorAfterPrefix = true;
       const trimmed = current.trimStart();
       return `${PUBLIC_AI_PREFIX}${trimmed}`;
     });
 
-    setTimeout(() => textareaRef.current?.focus(), 0);
+    setTimeout(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      if (shouldPlaceCursorAfterPrefix) {
+        const position = PUBLIC_AI_PREFIX.length;
+        textarea.setSelectionRange(position, position);
+      }
+    }, 0);
   };
 
   const handleRegenerate = (messageId: string) => {
@@ -377,7 +394,6 @@ export const ChatArea = () => {
             />
           ))
         )}
-        {isAiTyping && <TypingIndicator />}
       </div>
 
       <div className="p-4 lg:p-8 pt-0">
@@ -428,7 +444,7 @@ export const ChatArea = () => {
               }
             }}
             placeholder={activeScope === 'public'
-              ? '输入消息，或 @惊蛰 唤醒灵感...'
+              ? '输入消息，或 @惊蛰AI 唤醒灵感...'
               : '向惊蛰发送消息...'}
             className={`w-full px-4 lg:px-6 py-4 resize-none bg-transparent outline-none text-[14.5px] leading-relaxed placeholder:text-brand-text-sub/50 min-h-[60px] lg:min-h-[100px] ${!pendingAttachment ? 'rounded-t-2xl' : ''}`}
             rows={2}

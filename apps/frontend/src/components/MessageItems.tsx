@@ -76,6 +76,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const isAI = message.senderType === 'ai';
+  const showAiLoading = isAI && message.isStreaming && !message.content && !message.attachment;
   
   if (message.senderType === 'system') {
     return (
@@ -130,7 +131,17 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         }`}>
           <AttachmentContent message={message} />
           {message.content && <div className="whitespace-pre-wrap break-words">{message.content}</div>}
-          {!message.content && !message.attachment && <div className="text-brand-text-sub">暂无内容</div>}
+          {showAiLoading && (
+            <div className="min-w-[132px] py-1">
+              <div className="flex gap-2">
+                <div className="h-2.5 w-10 rounded-full bg-brand-primary/12 animate-pulse" />
+                <div className="h-2.5 w-16 rounded-full bg-brand-primary/16 animate-pulse [animation-delay:120ms]" />
+                <div className="h-2.5 w-8 rounded-full bg-brand-primary/12 animate-pulse [animation-delay:240ms]" />
+              </div>
+              <div className="mt-3 h-2.5 w-24 rounded-full bg-brand-primary/10 animate-pulse [animation-delay:360ms]" />
+            </div>
+          )}
+          {!message.content && !message.attachment && !showAiLoading && <div className="text-brand-text-sub">暂无内容</div>}
         </div>
 
         {isAI && !message.isStreaming && (
@@ -157,22 +168,3 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     </div>
   );
 };
-
-export const TypingIndicator = () => (
-  <div className="flex flex-col items-start mb-6 ml-10 animate-in fade-in duration-300">
-    <div className="flex items-center gap-2 mb-2">
-      <div className="flex items-center gap-1.5">
-        <span className="text-sm font-semibold text-brand-text-title">惊蛰</span>
-        <span className="bg-brand-light text-brand-primary px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold leading-none">AI</span>
-      </div>
-      <span className="text-[10px] text-brand-text-sub italic">正在输入...</span>
-    </div>
-    <div className="px-4 py-3 bg-brand-bubble-ai rounded-2xl rounded-tl-none">
-      <div className="flex gap-1.5">
-        <div className="w-2 h-2 bg-brand-primary/20 rounded-full animate-bounce [animation-delay:-0.3s]"></div>
-        <div className="w-2 h-2 bg-brand-primary/20 rounded-full animate-bounce [animation-delay:-0.15s]"></div>
-        <div className="w-2 h-2 bg-brand-primary/20 rounded-full animate-bounce"></div>
-      </div>
-    </div>
-  </div>
-);

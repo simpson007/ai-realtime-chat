@@ -14,6 +14,7 @@ export interface Message {
   id: string;
   conversationId: string;
   conversationScope: ConversationScope;
+  clientRequestId?: string;
   senderId?: string;
   senderType: 'user' | 'ai' | 'system';
   senderName: string;
@@ -21,6 +22,7 @@ export interface Message {
   content: string;
   timestamp: number;
   isStreaming: boolean;
+  isPending?: boolean;
   attachment?: Attachment;
 }
 

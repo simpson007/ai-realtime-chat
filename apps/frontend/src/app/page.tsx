@@ -1,17 +1,19 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useChatStore } from '@/store/useChatStore';
 import { Sidebar } from '@/components/Sidebar';
 import { ChatArea } from '@/components/ChatArea';
 import { GuestPromptModal } from '@/components/GuestPromptModal';
-import { fetchConversationDetail, fetchConversationList } from '@/lib/backend';
+import { fetchConversationList } from '@/lib/backend';
 
 export default function Home() {
   const [isMounted, setIsMounted] = useState(false);
   const authStatus = useChatStore((state) => state.authStatus);
+  const myId = useChatStore((state) => state.myId);
   const hydrateConversationOverview = useChatStore((state) => state.hydrateConversationOverview);
   const setConversationMessages = useChatStore((state) => state.setConversationMessages);
+  const loadedKeyRef = useRef('');
 
   useEffect(() => {
     setIsMounted(true);
@@ -20,18 +22,22 @@ export default function Home() {
   useEffect(() => {
     if (authStatus === 'loading') return;
 
+    const loadKey = authStatus === 'authenticated' ? `auth:${myId}` : 'guest';
+    if (loadedKeyRef.current === loadKey) return;
+
     let cancelled = false;
 
     async function loadConversationOverview() {
       try {
+        loadedKeyRef.current = loadKey;
         const data = await fetchConversationList();
         if (cancelled) return;
         hydrateConversationOverview(data.publicConversation, data.privateConversations);
-
-        const publicDetail = await fetchConversationDetail(data.publicConversation.id);
-        if (cancelled) return;
-        setConversationMessages(publicDetail.conversation.id, publicDetail.messages);
+        setConversationMessages(data.publicConversation.id, data.publicMessages);
       } catch (error) {
+        if (loadedKeyRef.current === loadKey) {
+          loadedKeyRef.current = '';
+        }
         console.error('Failed to load conversation overview:', error);
       }
     }
@@ -41,7 +47,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [authStatus, hydrateConversationOverview, setConversationMessages]);
+  }, [authStatus, hydrateConversationOverview, myId, setConversationMessages]);
 
   if (!isMounted || authStatus === 'loading') return null;
 

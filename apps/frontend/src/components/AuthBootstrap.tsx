@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { fetchCurrentUser } from '@/lib/backend';
 import { getGuestAiUsage, getGuestProfile, setLoggedInState } from '@/lib/guestAccess';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
@@ -12,12 +12,20 @@ export function AuthBootstrap() {
   const setGuestIdentity = useChatStore((state) => state.setGuestIdentity);
   const setGuestAiUsage = useChatStore((state) => state.setGuestAiUsage);
   const clearAuthenticatedSession = useChatStore((state) => state.clearAuthenticatedSession);
+  const lastSyncedTokenRef = useRef<string>('');
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     let active = true;
     const supabase = getSupabaseBrowserClient();
 
     const syncSession = async () => {
+      if (syncInFlightRef.current) {
+        await syncInFlightRef.current;
+        return;
+      }
+
+      const task = (async () => {
       setAuthLoading();
 
       const { data } = await supabase.auth.getSession();
@@ -37,10 +45,15 @@ export function AuthBootstrap() {
         return;
       }
 
+      if (lastSyncedTokenRef.current === session.access_token) {
+        return;
+      }
+
       try {
         const currentUser = await fetchCurrentUser(session.access_token);
         if (!active) return;
 
+        lastSyncedTokenRef.current = session.access_token;
         setLoggedInState(true);
         setGuestAiUsage(getGuestAiUsage());
         setAuthenticatedSession({
@@ -53,6 +66,7 @@ export function AuthBootstrap() {
         });
       } catch (error) {
         console.error('Failed to bootstrap auth session:', error);
+        lastSyncedTokenRef.current = '';
         setLoggedInState(false);
         clearAuthenticatedSession();
         const guest = getGuestProfile();
@@ -61,6 +75,16 @@ export function AuthBootstrap() {
           displayName: guest.name,
           avatarUrl: guest.avatar,
         });
+      }
+      })();
+
+      syncInFlightRef.current = task;
+      try {
+        await task;
+      } finally {
+        if (syncInFlightRef.current === task) {
+          syncInFlightRef.current = null;
+        }
       }
     };
 
@@ -74,6 +98,7 @@ export function AuthBootstrap() {
 
     return () => {
       active = false;
+      syncInFlightRef.current = null;
       subscription.unsubscribe();
     };
   }, [clearAuthenticatedSession, setAuthLoading, setAuthenticatedSession, setGuestAiUsage, setGuestIdentity]);
