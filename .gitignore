@@ -9,3 +9,8 @@ apps/backend/chat.db
 !**/.env.*.example
 apps/backend/.env
 *.log
+.codex
+*.pem
+*.key
+*.crt
+deploy/ssl/
