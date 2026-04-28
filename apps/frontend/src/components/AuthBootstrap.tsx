@@ -14,6 +14,7 @@ export function AuthBootstrap() {
   const clearAuthenticatedSession = useChatStore((state) => state.clearAuthenticatedSession);
   const lastSyncedTokenRef = useRef<string>('');
   const syncInFlightRef = useRef<Promise<void> | null>(null);
+  const hasBootstrappedRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -26,7 +27,9 @@ export function AuthBootstrap() {
       }
 
       const task = (async () => {
-      setAuthLoading();
+      if (!hasBootstrappedRef.current) {
+        setAuthLoading();
+      }
 
       const { data } = await supabase.auth.getSession();
       const session = data.session;
@@ -42,10 +45,12 @@ export function AuthBootstrap() {
           displayName: guest.name,
           avatarUrl: guest.avatar,
         });
+        hasBootstrappedRef.current = true;
         return;
       }
 
       if (lastSyncedTokenRef.current === session.access_token) {
+        hasBootstrappedRef.current = true;
         return;
       }
 
@@ -64,6 +69,7 @@ export function AuthBootstrap() {
           avatarUrl: currentUser.profile.avatarUrl,
           isInvisible: currentUser.profile.isInvisible,
         });
+        hasBootstrappedRef.current = true;
       } catch (error) {
         console.error('Failed to bootstrap auth session:', error);
         lastSyncedTokenRef.current = '';
@@ -75,6 +81,7 @@ export function AuthBootstrap() {
           displayName: guest.name,
           avatarUrl: guest.avatar,
         });
+        hasBootstrappedRef.current = true;
       }
       })();
 

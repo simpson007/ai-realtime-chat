@@ -9,6 +9,7 @@ import { fetchConversationList } from '@/lib/backend';
 
 export default function Home() {
   const [isMounted, setIsMounted] = useState(false);
+  const [hasResolvedAuth, setHasResolvedAuth] = useState(false);
   const authStatus = useChatStore((state) => state.authStatus);
   const myId = useChatStore((state) => state.myId);
   const hydrateConversationOverview = useChatStore((state) => state.hydrateConversationOverview);
@@ -18,6 +19,12 @@ export default function Home() {
   useEffect(() => {
     setIsMounted(true);
   }, []);
+
+  useEffect(() => {
+    if (authStatus !== 'loading') {
+      setHasResolvedAuth(true);
+    }
+  }, [authStatus]);
 
   useEffect(() => {
     if (authStatus === 'loading') return;
@@ -49,7 +56,7 @@ export default function Home() {
     };
   }, [authStatus, hydrateConversationOverview, myId, setConversationMessages]);
 
-  if (!isMounted || authStatus === 'loading') return null;
+  if (!isMounted || (!hasResolvedAuth && authStatus === 'loading')) return null;
 
   return (
     <main className="flex h-dvh w-full bg-[#F3F4F6] overflow-hidden lg:h-screen">
