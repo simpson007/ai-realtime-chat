@@ -3,10 +3,35 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Loader2, Lock, Shield, UserRound } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Loader2, Lock, Shield, UserRound } from 'lucide-react';
 import { normalizeLoginIdentifier, signInWithPassword } from '@/lib/auth';
 import { fetchCurrentUser } from '@/lib/backend';
 import { useChatStore } from '@/store/useChatStore';
+
+function getAdminFieldErrorState(error: string) {
+  const normalized = String(error || '').trim();
+  const next = {
+    identifier: false,
+    password: false,
+  };
+
+  if (!normalized) {
+    return next;
+  }
+
+  if (normalized.includes('请输入管理员用户名或邮箱')) {
+    next.identifier = true;
+    return next;
+  }
+
+  if (normalized.includes('邮箱或密码不正确')) {
+    next.identifier = true;
+    next.password = true;
+    return next;
+  }
+
+  return next;
+}
 
 export default function AdminLoginPage() {
   const router = useRouter();
@@ -17,6 +42,7 @@ export default function AdminLoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [nextPath, setNextPath] = useState('/admin');
+  const fieldErrors = getAdminFieldErrorState(error);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -103,15 +129,25 @@ export default function AdminLoginPage() {
               <UserRound size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 value={identifier}
-                onChange={(event) => setIdentifier(event.target.value)}
+                onChange={(event) => {
+                  setIdentifier(event.target.value);
+                  if (fieldErrors.identifier) setError('');
+                }}
                 placeholder="管理员用户名或邮箱"
-                className="w-full rounded-2xl border border-slate-200 py-3 pl-11 pr-4 text-sm text-slate-700 outline-none focus:border-emerald-500/40"
+                className={`w-full rounded-2xl border py-3 pl-11 pr-4 text-sm text-slate-700 outline-none ${
+                  fieldErrors.identifier
+                    ? 'border-rose-300 bg-rose-50/60 focus:border-rose-400'
+                    : 'border-slate-200 focus:border-emerald-500/40'
+                }`}
               />
             </div>
 
             <input
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(event) => {
+                setPassword(event.target.value);
+                if (fieldErrors.password) setError('');
+              }}
               placeholder="密码"
               type="password"
               onKeyDown={(event) => {
@@ -120,10 +156,24 @@ export default function AdminLoginPage() {
                   void handleSubmit();
                 }
               }}
-              className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm text-slate-700 outline-none focus:border-emerald-500/40"
+              className={`w-full rounded-2xl border px-4 py-3 text-sm text-slate-700 outline-none ${
+                fieldErrors.password
+                  ? 'border-rose-300 bg-rose-50/60 focus:border-rose-400'
+                  : 'border-slate-200 focus:border-emerald-500/40'
+              }`}
             />
 
-            {error && <p className="text-sm text-rose-500">{error}</p>}
+            {error && (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={16} className="mt-0.5 shrink-0" />
+                  <div>
+                    <div className="font-medium">登录失败</div>
+                    <div className="mt-1 leading-6">{error}</div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <button
               onClick={() => void handleSubmit()}

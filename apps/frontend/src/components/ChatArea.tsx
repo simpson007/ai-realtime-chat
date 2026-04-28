@@ -489,8 +489,8 @@ export const ChatArea = () => {
                 </button>
 
                 {isEmojiOpen && (
-                  <div className="absolute left-0 bottom-12 z-20 w-[320px] sm:w-[420px] rounded-3xl border border-slate-200 bg-white shadow-2xl">
-                    <div className="p-4">
+                  <div className="fixed inset-x-4 bottom-24 z-20 w-auto sm:absolute sm:inset-x-auto sm:bottom-12 sm:left-0 sm:w-[420px] sm:max-w-[calc(100vw-2.5rem)] rounded-3xl border border-slate-200 bg-white shadow-2xl">
+                    <div className="max-h-[min(22rem,55vh)] overflow-y-auto overscroll-contain p-4 custom-scrollbar [WebkitOverflowScrolling:touch]">
                       <div className="grid grid-cols-5 sm:grid-cols-8 gap-2">
                         {ALL_EMOJIS.map((emoji) => (
                           <button

@@ -3,9 +3,45 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Loader2, Lock, Mail, Sparkles } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Loader2, Lock, Mail, Sparkles } from 'lucide-react';
 import { signInWithPassword, signUpWithPassword } from '@/lib/auth';
 import { useChatStore } from '@/store/useChatStore';
+
+function getFieldErrorState(mode: 'signin' | 'signup', error: string) {
+  const normalized = String(error || '').trim();
+  const next = {
+    email: false,
+    password: false,
+    displayName: false,
+  };
+
+  if (!normalized) {
+    return next;
+  }
+
+  if (normalized.includes('邮箱或密码不正确')) {
+    next.email = true;
+    next.password = true;
+    return next;
+  }
+
+  if (normalized.includes('邮箱格式')) {
+    next.email = true;
+    return next;
+  }
+
+  if (normalized.includes('密码长度')) {
+    next.password = true;
+    return next;
+  }
+
+  if (mode === 'signup' && normalized.includes('显示名称')) {
+    next.displayName = true;
+    return next;
+  }
+
+  return next;
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -17,6 +53,7 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const fieldErrors = getFieldErrorState(mode, error);
 
   useEffect(() => {
     if (authStatus === 'authenticated') {
@@ -85,9 +122,16 @@ export default function LoginPage() {
             {mode === 'signup' && (
               <input
                 value={displayName}
-                onChange={(event) => setDisplayName(event.target.value)}
+                onChange={(event) => {
+                  setDisplayName(event.target.value);
+                  if (fieldErrors.displayName) setError('');
+                }}
                 placeholder="显示名称"
-                className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm text-slate-700 outline-none focus:border-primary/40"
+                className={`w-full rounded-2xl border px-4 py-3 text-sm text-slate-700 outline-none ${
+                  fieldErrors.displayName
+                    ? 'border-rose-300 bg-rose-50/60 focus:border-rose-400'
+                    : 'border-slate-200 focus:border-primary/40'
+                }`}
               />
             )}
 
@@ -95,22 +139,46 @@ export default function LoginPage() {
               <Mail size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 value={email}
-                onChange={(event) => setEmail(event.target.value)}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  if (fieldErrors.email) setError('');
+                }}
                 placeholder="邮箱地址"
                 type="email"
-                className="w-full rounded-2xl border border-slate-200 py-3 pl-11 pr-4 text-sm text-slate-700 outline-none focus:border-primary/40"
+                className={`w-full rounded-2xl border py-3 pl-11 pr-4 text-sm text-slate-700 outline-none ${
+                  fieldErrors.email
+                    ? 'border-rose-300 bg-rose-50/60 focus:border-rose-400'
+                    : 'border-slate-200 focus:border-primary/40'
+                }`}
               />
             </div>
 
             <input
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(event) => {
+                setPassword(event.target.value);
+                if (fieldErrors.password) setError('');
+              }}
               placeholder="密码"
               type="password"
-              className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm text-slate-700 outline-none focus:border-primary/40"
+              className={`w-full rounded-2xl border px-4 py-3 text-sm text-slate-700 outline-none ${
+                fieldErrors.password
+                  ? 'border-rose-300 bg-rose-50/60 focus:border-rose-400'
+                  : 'border-slate-200 focus:border-primary/40'
+              }`}
             />
 
-            {error && <p className="text-sm text-rose-500">{error}</p>}
+            {error && (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={16} className="mt-0.5 shrink-0" />
+                  <div>
+                    <div className="font-medium">登录失败</div>
+                    <div className="mt-1 leading-6">{error}</div>
+                  </div>
+                </div>
+              </div>
+            )}
             {message && <p className="text-sm text-emerald-600">{message}</p>}
 
             <button
