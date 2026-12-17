@@ -1,5 +1,7 @@
 # ai-realtime-chat
 
+**简体中文** | [English](./README.en.md)
+
 > A full-stack real-time multiplayer & AI chat room built with Next.js 14, Express, Socket.IO, OpenAI streaming, Supabase Auth/Storage, and Docker/Nginx production deployment.
 
 一个“真人多人实时交流 + AI 流式助手”混合的全栈聊天室项目（Monorepo 架构）。支持公共大厅与多会话切换、游客零门槛体验到注册用户的转化漏斗、群聊内 `@AI` 流式回复与原地重试、Supabase 鉴权与对象存储，以及完整的 Cloudflare + Nginx + Docker 生产部署方案。
