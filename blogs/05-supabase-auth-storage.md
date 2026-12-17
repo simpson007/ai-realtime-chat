@@ -64,7 +64,7 @@ SQLite 非常好，尤其适合：
 
 ### 2. Supabase Postgres
 
-项目新增了 [supabase/schema.sql](/Users/yushenjian/Desktop/yusj-Project/聊天室/supabase/schema.sql)，主要表包括：
+项目新增了 [supabase/schema.sql](../supabase/schema.sql)，主要表包括：
 
 - `profiles`
 - `conversations`

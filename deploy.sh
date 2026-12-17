@@ -24,7 +24,7 @@ set -a
 source "$ENV_FILE"
 set +a
 
-APP_DOMAIN="${APP_DOMAIN:-chat.yushenjian.com}"
+APP_DOMAIN="${APP_DOMAIN:-chat.justvibe.cloud}"
 
 if [[ -z "${CORS_ORIGIN:-}" ]]; then
   echo "CORS_ORIGIN 不能为空，例如 https://chat.example.com"

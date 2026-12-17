@@ -9,6 +9,7 @@ apps/backend/chat.db
 !**/.env.*.example
 apps/backend/.env
 *.log
+*.tsbuildinfo
 .codex
 *.pem
 *.key

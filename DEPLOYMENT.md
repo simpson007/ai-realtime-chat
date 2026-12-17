@@ -39,7 +39,7 @@
 `NEXT_PUBLIC_SUPABASE_URL`
 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
 
-2. 打开 SQL Editor，执行仓库里的 [supabase/schema.sql](/data/www/chat-room/supabase/schema.sql)。
+2. 打开 SQL Editor，执行仓库里的 [supabase/schema.sql](./supabase/schema.sql)。
 
 3. 确认已经创建：
 `profiles`
@@ -55,7 +55,7 @@
 
 ## 部署目标
 
-目标域名：`chat.yushenjian.com`
+目标域名：`chat.justvibe.cloud`
 
 推荐链路：
 `Cloudflare -> 宿主机 Nginx -> Docker frontend/backend`
@@ -76,7 +76,7 @@
 `80/tcp`
 `443/tcp`
 
-3. 域名 `chat.yushenjian.com` 已可在 Cloudflare 控制台管理。
+3. 域名 `chat.justvibe.cloud` 已可在 Cloudflare 控制台管理。
 
 ## 第一步：准备环境变量
 
@@ -84,8 +84,8 @@
 `cp .env.production.example .env.production`
 
 2. 至少填写这些值：
-`APP_DOMAIN=chat.yushenjian.com`
-`CORS_ORIGIN=https://chat.yushenjian.com`
+`APP_DOMAIN=chat.justvibe.cloud`
+`CORS_ORIGIN=https://chat.justvibe.cloud`
 `SUPABASE_URL`
 `SUPABASE_SECRET_KEY`
 `NEXT_PUBLIC_SUPABASE_URL`
@@ -120,14 +120,14 @@
 
 ## 第三步：配置宿主机 Nginx
 
-1. 将仓库里的 [deploy/nginx.conf](/data/www/chat-room/deploy/nginx.conf) 复制到宿主机，例如：
-`/etc/nginx/conf.d/chat.yushenjian.com.conf`
+1. 将仓库里的 [deploy/nginx.conf](./deploy/nginx.conf) 复制到宿主机，例如：
+`/etc/nginx/conf.d/chat.justvibe.cloud.conf`
 
 2. 如果你使用 Let's Encrypt：
-先为 `chat.yushenjian.com` 申请证书，然后保持配置中的证书路径不变。
+先为 `chat.justvibe.cloud` 申请证书，然后保持配置中的证书路径不变。
 
 3. 如果你使用 Cloudflare Origin Certificate：
-把证书和私钥放到服务器，再把 [deploy/nginx.conf](/data/www/chat-room/deploy/nginx.conf) 里的：
+把证书和私钥放到服务器，再把 [deploy/nginx.conf](./deploy/nginx.conf) 里的：
 `ssl_certificate`
 `ssl_certificate_key`
 改成实际路径。
@@ -147,7 +147,7 @@
 2. 在 Cloudflare `SSL/TLS` 中设置：
 `Encryption mode: Full (strict)`
 
-3. 确认没有把 `chat.yushenjian.com` 设置成 `Flexible`。
+3. 确认没有把 `chat.justvibe.cloud` 设置成 `Flexible`。
 
 说明：`Flexible` 会导致回源不是 HTTPS，容易引发重定向循环或安全问题。
 
@@ -169,7 +169,7 @@
 ## 上线检查
 
 1. 打开：
-`https://chat.yushenjian.com/healthz`
+`https://chat.justvibe.cloud/healthz`
 
 2. 打开首页并确认：
 可以加载页面
