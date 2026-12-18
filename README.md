@@ -1,6 +1,6 @@
 # ai-realtime-chat
 
-**简体中文** | [English](./README.en.md)
+**简体中文** | [English](./README.en.md) | [在线演示](https://chat.justvibe.cloud/)
 
 > A full-stack real-time multiplayer & AI chat room built with Next.js 14, Express, Socket.IO, OpenAI streaming, Supabase Auth/Storage, and Docker/Nginx production deployment.
 

@@ -1,6 +1,6 @@
 # ai-realtime-chat
 
-[简体中文](./README.md) | **English**
+[简体中文](./README.md) | **English** | [Live Demo](https://chat.justvibe.cloud/)
 
 A full-stack real-time multiplayer and AI-assisted chat room organized as a TypeScript monorepo. It combines public lobby and multi-conversation rooms, a zero-friction guest-to-user onboarding funnel, `@AI` streaming replies with in-place retry, Supabase Auth/Storage, and a production-ready Cloudflare + Nginx + Docker deployment stack.
 
